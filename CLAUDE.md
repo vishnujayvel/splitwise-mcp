@@ -1,5 +1,27 @@
 # Splitwise MCP Server - Open Source Preparation
 
+## Kiro Spec-Driven Development
+
+This project uses Kiro-style spec-driven development. Steering docs are in `.kiro/steering/`.
+
+### Workflow Commands
+
+```
+/kiro:spec-init "open-source-release"     # Initialize spec
+/kiro:spec-requirements open-source-release  # Generate requirements
+/kiro:spec-design open-source-release        # Create technical design
+/kiro:spec-tasks open-source-release         # Generate implementation tasks
+/kiro:spec-impl open-source-release          # Execute tasks with TDD
+/kiro:spec-status open-source-release        # Check progress
+```
+
+### Quick Start
+
+1. Run `/kiro:spec-init "Prepare Splitwise MCP server for open-source release - sanitize sensitive data, add config management, improve docs, production-ready"`
+2. Follow the spec workflow: requirements → design → tasks → implementation
+
+---
+
 ## Project Goal
 
 Prepare this Splitwise MCP server for open-source release on GitHub. This is a Model Context Protocol (MCP) server that provides tools for managing Splitwise expenses with atomic duplicate prevention.
