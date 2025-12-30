@@ -2,7 +2,7 @@
 
 ## Kiro Spec-Driven Development
 
-This project uses Kiro-style spec-driven development. Steering docs are in `.kiro/steering/`.
+This project uses Kiro-style spec-driven development. Steering docs are in `.claude/steering/`.
 
 ### Workflow Commands
 

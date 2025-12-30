@@ -7,7 +7,7 @@ splitwise-mcp/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml              # GitHub Actions CI
-├── .kiro/
+├── .claude/
 │   ├── specs/                  # Feature specifications
 │   │   └── open-source-release/
 │   └── steering/               # Project guidance
