@@ -29,8 +29,26 @@ Prepare this Splitwise MCP server for open-source release on GitHub. This is a M
 ## Current State
 
 - **Source**: Extracted from private `vishnu-engine/expense-splitter` project
+- **Location**: `/Users/vishnu/workplace/splitwise-mcp/` (standalone repo)
 - **Status**: Working code, needs cleanup for open-source
 - **License**: Need to add MIT license
+
+## Known Issues (Must Fix)
+
+### 1. Broken Config Path
+`src/splitwise_mcp/server.py:294` has hardcoded path assuming old directory structure:
+```python
+config_path = Path(__file__).parent.parent.parent.parent / "data" / "config.json"
+```
+**Fix**: Use environment variable `SPLITWISE_CONFIG_PATH` or `./config.json`
+
+### 2. Hardcoded Personal Names
+`src/splitwise_mcp/client.py:43-44` uses personal names:
+```python
+self.vishnu_user_id = config["vishnu_user_id"]
+self.silas_user_id = config["silas_user_id"]
+```
+**Fix**: Rename to `user1_id` / `user2_id` or `payer_id` / `partner_id`
 
 ## Key Features (to highlight in open-source release)
 
