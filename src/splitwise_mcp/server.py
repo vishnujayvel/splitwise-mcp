@@ -15,6 +15,7 @@ Provides 7 MCP tools for expense management:
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from mcp.types import Tool, TextContent
 
 from .cache import CacheManager
 from .client import SplitwiseClient
+from .config import ConfigurationError, load_config
 from .tools import (
     handle_check_duplicate,
     handle_reserve_expense,
@@ -35,7 +37,8 @@ from .tools import (
 )
 
 # Configure logging
-logging.basicConfig(level=logging.INFO)
+log_level = os.environ.get("LOG_LEVEL", "INFO")
+logging.basicConfig(level=getattr(logging, log_level.upper(), logging.INFO))
 logger = logging.getLogger(__name__)
 
 # Server instance
@@ -132,13 +135,13 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Splitwise group ID"
                     },
-                    "vishnu_user_id": {
+                    "payer_id": {
                         "type": "string",
-                        "description": "Vishnu's Splitwise user ID"
+                        "description": "Primary payer's Splitwise user ID"
                     },
-                    "silas_user_id": {
+                    "partner_id": {
                         "type": "string",
-                        "description": "Silas's Splitwise user ID"
+                        "description": "Partner's Splitwise user ID"
                     },
                     "order_id": {
                         "type": "string",
@@ -146,10 +149,10 @@ async def list_tools() -> list[Tool]:
                     },
                     "split_ratio": {
                         "type": "string",
-                        "description": "Split ratio as 'X/Y' where X is Vishnu's percentage, Y is Silas's (e.g., '50/50', '75/25', '100/0'). Default: '50/50'"
+                        "description": "Split ratio as 'X/Y' where X is payer's percentage, Y is partner's (e.g., '50/50', '75/25', '100/0'). Default: '50/50'"
                     }
                 },
-                "required": ["reservation_id", "description", "amount", "date", "group_id", "vishnu_user_id", "silas_user_id"]
+                "required": ["reservation_id", "description", "amount", "date", "group_id", "payer_id", "partner_id"]
             }
         ),
         Tool(
@@ -290,30 +293,30 @@ async def main():
     """Run the MCP server."""
     global cache_manager, splitwise_client
 
-    # Load configuration
-    config_path = Path(__file__).parent.parent.parent.parent / "data" / "config.json"
-    cache_db_path = Path(__file__).parent.parent.parent.parent / "data" / "splitwise_cache.db"
-
-    logger.info(f"Loading config from: {config_path}")
-    logger.info(f"Using cache database: {cache_db_path}")
-
     try:
-        with open(config_path) as f:
-            config = json.load(f)
+        # Load configuration using flexible loader
+        config = load_config()
+        logger.info("Configuration loaded successfully")
+        logger.info(f"Group ID: {config.get('group_id')}")
 
-        splitwise_config = config.get("splitwise", {})
+        # Determine cache database path
+        # Use SPLITWISE_CACHE_PATH env var, or default to ./splitwise_cache.db
+        cache_db_path = os.environ.get("SPLITWISE_CACHE_PATH", "./splitwise_cache.db")
+        logger.info(f"Using cache database: {cache_db_path}")
 
         # Initialize components
-        cache_manager = CacheManager(str(cache_db_path))
-        splitwise_client = SplitwiseClient(splitwise_config)
+        cache_manager = CacheManager(cache_db_path)
+        splitwise_client = SplitwiseClient(config)
 
         logger.info("Splitwise MCP Server initialized")
-        logger.info(f"Group ID: {splitwise_config.get('group_id')}")
 
         # Run server
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
 
+    except ConfigurationError as e:
+        logger.error(f"Configuration error: {e}")
+        raise
     except Exception as e:
         logger.error(f"Failed to start server: {e}", exc_info=True)
         raise

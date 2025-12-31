@@ -1,385 +1,341 @@
 # Splitwise MCP Server
 
-**Status**: ✅ Implemented - Ready for testing
-**Version**: 0.1.0
-**Created**: December 13, 2025
+A Model Context Protocol (MCP) server that enables AI assistants like Claude to manage Splitwise expenses with atomic duplicate prevention.
 
-Model Context Protocol (MCP) server for Splitwise expense management with atomic duplicate prevention.
+## Features
 
-## Overview
+- **Atomic Duplicate Prevention**: Reserve-then-create pattern prevents accidental duplicate expenses from race conditions
+- **Smart Duplicate Detection**: Fuzzy matching on description, amount, and date within configurable windows
+- **Local SQLite Cache**: Fast duplicate checks without excessive API calls
+- **Flexible Split Ratios**: Support for any split percentage (50/50, 75/25, 100/0, etc.)
+- **Order ID Tracking**: Link expenses back to source orders (Amazon, Instacart, etc.) for traceability
 
-This MCP server provides 6 tools for managing Splitwise expenses with built-in duplicate detection and atomic reservation patterns to prevent race conditions.
+## Requirements
 
-**Key Features**:
-- ✅ Atomic reservation pattern prevents duplicate expenses
-- ✅ Server-validated 50/50 split calculations
-- ✅ Comprehensive duplicate detection (description similarity + amount + date)
-- ✅ Local SQLite cache for fast duplicate checks
-- ✅ Type-safe tool schemas
-- ✅ Automatic reservation expiry (5-minute TTL)
+- Python 3.10+
+- Splitwise API key
+- MCP-compatible client (Claude Code, etc.)
 
 ## Installation
 
 ```bash
-cd splitwise-mcp-server
+# Clone the repository
+git clone https://github.com/vishnujayvel/splitwise-mcp.git
+cd splitwise-mcp
+
+# Install in development mode
 pip install -e .
+
+# Or install with dev dependencies for testing
+pip install -e .[dev]
 ```
 
 ## Configuration
 
-The MCP server reads configuration from `../data/config.json`:
+The server supports multiple configuration methods, checked in this order:
+
+### Option 1: Environment Variables (Recommended for production)
+
+```bash
+export SPLITWISE_API_KEY="your_api_key"
+export SPLITWISE_GROUP_ID="your_group_id"
+export SPLITWISE_PAYER_ID="your_user_id"
+export SPLITWISE_PARTNER_ID="partner_user_id"
+
+# Optional: custom config file path
+export SPLITWISE_CONFIG_PATH="/path/to/config.json"
+
+# Optional: logging level (DEBUG, INFO, WARNING, ERROR)
+export LOG_LEVEL="INFO"
+
+# Optional: custom cache database path
+export SPLITWISE_CACHE_PATH="./splitwise_cache.db"
+```
+
+### Option 2: Configuration File
+
+Create a `config.json` file (see `config.example.json`):
 
 ```json
 {
   "splitwise": {
-    "api_key": "YOUR_API_KEY",
-    "group_id": "43404128",
-    "vishnu_user_id": "4276888",
-    "silas_user_id": "52573204"
+    "api_key": "YOUR_SPLITWISE_API_KEY",
+    "group_id": "YOUR_GROUP_ID",
+    "payer_id": "YOUR_USER_ID",
+    "partner_id": "PARTNER_USER_ID"
+  }
+}
+```
+
+### Getting Your Splitwise Credentials
+
+1. **API Key**:
+   - Go to https://secure.splitwise.com/apps
+   - Click "Register your application"
+   - Fill in the application details
+   - Copy the API key
+
+2. **User IDs and Group ID**:
+   - Go to https://secure.splitwise.com/api/v3.0/get_current_user (with authentication)
+   - Or use the Splitwise API to query your groups and members
+   - Your user ID and your partner's user ID are in the group members list
+
+## Usage with Claude Code
+
+Add to your `.mcp.json` file:
+
+```json
+{
+  "mcpServers": {
+    "splitwise": {
+      "command": "python",
+      "args": ["-m", "splitwise_mcp.server"],
+      "cwd": "/path/to/splitwise-mcp/src",
+      "env": {
+        "SPLITWISE_API_KEY": "your_api_key",
+        "SPLITWISE_GROUP_ID": "your_group_id",
+        "SPLITWISE_PAYER_ID": "your_user_id",
+        "SPLITWISE_PARTNER_ID": "partner_user_id"
+      }
+    }
   }
 }
 ```
 
 ## MCP Tools
 
-### 1. splitwise_check_duplicate
+### splitwise_check_duplicate
 
-Check if an expense would be a duplicate.
+Check if an expense would be a duplicate based on description, amount, and date similarity.
 
-**Input**:
+**Input:**
 ```json
 {
-  "description": "Amazon - Trash Bags (Dec 12)",
-  "amount": 7.72,
-  "date": "2025-12-12",
-  "group_id": "43404128"
+  "description": "Amazon - Electronics",
+  "amount": 49.99,
+  "date": "2024-12-30",
+  "group_id": "YOUR_GROUP_ID"
 }
 ```
 
-**Output**:
+**Output:**
 ```json
 {
-  "is_duplicate": true,
-  "reason": "Similar expense found: 'Amazon - Trash Bags' ($7.72) on 2025-12-12",
-  "existing_expense_id": "4201299216",
-  "similarity_score": 1.0
-}
-```
-
-### 2. splitwise_reserve_expense
-
-Atomically reserve an expense slot (prevents race conditions).
-
-**Input**:
-```json
-{
-  "description": "Amazon - Trash Bags (Dec 12)",
-  "amount": 7.72,
-  "date": "2025-12-12",
-  "group_id": "43404128"
-}
-```
-
-**Output**:
-```json
-{
-  "reservation_id": "temp_abc123def456",
-  "expires_at": "2025-12-13T23:00:00Z",
   "is_duplicate": false,
-  "reason": "Reservation created successfully"
+  "reason": "No duplicate found",
+  "existing_expense_id": null,
+  "similarity_score": 0.0
 }
 ```
 
-### 3. splitwise_create_expense
+### splitwise_reserve_expense
 
-Create expense and confirm reservation.
+Atomically reserve an expense slot to prevent race conditions. Must be called before creating an expense.
 
-**Input**:
+**Input:**
+```json
+{
+  "description": "Amazon - Electronics",
+  "amount": 49.99,
+  "date": "2024-12-30",
+  "group_id": "YOUR_GROUP_ID",
+  "order_id": "123-4567890-1234567"
+}
+```
+
+**Output:**
 ```json
 {
   "reservation_id": "temp_abc123def456",
-  "description": "Amazon - Trash Bags (Dec 12)",
-  "amount": 7.72,
-  "date": "2025-12-12",
-  "group_id": "43404128",
-  "vishnu_user_id": "4276888",
-  "silas_user_id": "52573204",
-  "order_id": "114-9098025-6987449"
+  "expires_at": "2024-12-30T12:05:00",
+  "is_duplicate": false,
+  "reason": "Reservation created successfully",
+  "existing_expense_id": null
 }
 ```
 
-**Output**:
+### splitwise_create_expense
+
+Create an expense in Splitwise and confirm the reservation.
+
+**Input:**
+```json
+{
+  "reservation_id": "temp_abc123def456",
+  "description": "Amazon - Electronics",
+  "amount": 49.99,
+  "date": "2024-12-30",
+  "group_id": "YOUR_GROUP_ID",
+  "payer_id": "YOUR_USER_ID",
+  "partner_id": "PARTNER_USER_ID",
+  "order_id": "123-4567890-1234567",
+  "split_ratio": "50/50"
+}
+```
+
+**Output:**
 ```json
 {
   "status": "created",
-  "expense_id": "4201299216",
-  "vishnu_owes": 3.86,
-  "silas_owes": 3.86,
-  "total": 7.72,
-  "url": "https://secure.splitwise.com/#/expenses/4201299216"
+  "expense_id": "987654321",
+  "payer_owes": 24.99,
+  "partner_owes": 25.00,
+  "total": 49.99,
+  "url": "https://secure.splitwise.com/#/expenses/987654321"
 }
 ```
 
-### 4. splitwise_sync_cache
+### splitwise_sync_cache
 
-Sync local cache with Splitwise API.
+Sync the local cache with Splitwise API. Fetches recent expenses and updates the cache.
 
-**Input**:
+**Input:**
 ```json
 {
-  "group_id": "43404128",
-  "since_date": "2025-11-14",
+  "group_id": "YOUR_GROUP_ID",
+  "since_date": "2024-12-01",
   "limit": 100
 }
 ```
 
-**Output**:
+**Output:**
 ```json
 {
-  "synced_count": 42,
-  "last_sync_at": "2025-12-13T22:30:00Z",
-  "cache_size": 156
+  "synced_count": 15,
+  "last_sync_at": "2024-12-30T12:00:00",
+  "cache_size": 42
 }
 ```
 
-### 5. splitwise_get_expenses
+### splitwise_get_expenses
 
-Query expenses from cache (fast, no API call).
+Query expenses from the local cache (fast, no API call).
 
-**Input**:
+**Input:**
 ```json
 {
-  "group_id": "43404128",
-  "start_date": "2025-12-01",
-  "end_date": "2025-12-13"
+  "group_id": "YOUR_GROUP_ID",
+  "start_date": "2024-12-01",
+  "end_date": "2024-12-31"
 }
 ```
 
-**Output**:
+**Output:**
 ```json
 {
   "expenses": [
     {
-      "id": "4201299216",
-      "description": "Amazon - Trash Bags (Dec 12)",
-      "amount": 7.72,
-      "date": "2025-12-12",
-      "vishnu_owes": 3.86,
-      "silas_owes": 3.86
+      "id": "987654321",
+      "description": "Amazon - Electronics",
+      "amount": 49.99,
+      "date": "2024-12-30",
+      "payer_owes": 24.99,
+      "partner_owes": 25.00
     }
   ],
-  "total_count": 14
+  "total_count": 1
 }
 ```
 
-### 6. splitwise_delete_expense
+### splitwise_delete_expense
 
-Delete expense from Splitwise and cache.
+Delete an expense from Splitwise and remove it from the cache.
 
-**Input**:
+**Input:**
 ```json
 {
-  "expense_id": "4201298106",
-  "group_id": "43404128"
+  "expense_id": "987654321",
+  "group_id": "YOUR_GROUP_ID"
 }
 ```
 
-**Output**:
+**Output:**
 ```json
 {
   "status": "deleted",
-  "expense_id": "4201298106"
+  "expense_id": "987654321"
 }
 ```
 
-## Architecture
+### splitwise_find_by_order_id
 
-```
-┌─────────────────────────────────────┐
-│      Claude Code Agent              │
-│   (Expense Splitter Skill)          │
-└─────────────────────────────────────┘
-                 │
-                 ▼
-     ┌───────────────────────┐
-     │   MCP Protocol (JSON-RPC)  │
-     └───────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────┐
-│   Splitwise MCP Server (Python)     │
-├─────────────────────────────────────┤
-│  • CacheManager (SQLite)            │
-│  • SplitwiseClient (API v3.0)       │
-│  • Tool Handlers (6 tools)          │
-└─────────────────────────────────────┘
-                 │
-                 ▼
-     ┌───────────────────────┐
-     │   Splitwise API v3.0   │
-     └───────────────────────┘
-```
+Find an expense by order ID (most reliable duplicate detection method).
 
-## Database Schema
-
-### splitwise_cache
-```sql
-CREATE TABLE splitwise_cache (
-    expense_id TEXT PRIMARY KEY,
-    description TEXT NOT NULL,
-    cost REAL NOT NULL,
-    date TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    group_id TEXT NOT NULL,
-    raw_json TEXT,
-    synced_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-### splitwise_reservations
-```sql
-CREATE TABLE splitwise_reservations (
-    reservation_id TEXT PRIMARY KEY,
-    description TEXT NOT NULL,
-    cost REAL NOT NULL,
-    date TEXT NOT NULL,
-    group_id TEXT NOT NULL,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    expires_at TEXT NOT NULL
-);
-```
-
-## Atomic Reservation Pattern
-
-The server implements an atomic reservation pattern to prevent duplicate expenses:
-
-1. **Reserve**: `splitwise_reserve_expense` creates a pending reservation with 5-minute TTL
-2. **Create**: `splitwise_create_expense` creates the expense in Splitwise
-3. **Confirm**: Reservation is converted to a real expense in cache
-4. **Rollback**: On error, reservation is automatically cancelled
-
-**Key Feature**: Uses `BEGIN EXCLUSIVE` transaction in SQLite to ensure the check-and-reserve operation is truly atomic, eliminating race conditions even under concurrent access.
-
-## Testing
-
-Run integration tests:
-
-```bash
-cd ..
-python3 -m pytest tests/test_duplicate_race_conditions.py -v
-```
-
-All 10 tests should pass, including:
-- ✅ Rapid successive syncs (duplicate detection)
-- ✅ Concurrent syncs with 5 threads (only 1 creates)
-- ✅ Reservation prevents duplicate during creation
-- ✅ Reservation expiry cleanup
-- ✅ Workflow order enforcement
-
-## Usage in Claude Code
-
-Add to `.mcp.json`:
-
+**Input:**
 ```json
 {
-  "mcpServers": {
-    "splitwise": {
-      "command": "python3",
-      "args": [
-        "-m",
-        "splitwise_mcp.server"
-      ],
-      "cwd": "/Users/vishnu/workplace/vishnu-engine/expense-splitter/splitwise-mcp-server/src"
-    }
+  "order_id": "123-4567890-1234567"
+}
+```
+
+**Output:**
+```json
+{
+  "found": true,
+  "expense": {
+    "expense_id": "987654321",
+    "description": "Amazon - Electronics",
+    "cost": 49.99,
+    "date": "2024-12-30",
+    "order_id": "123-4567890-1234567",
+    "group_id": "YOUR_GROUP_ID"
   }
 }
 ```
 
-Then use in skills:
+## Known Limitations
 
-```python
-# Reserve expense slot
-result = mcp__splitwise__reserve_expense(
-    description="Amazon - Groceries",
-    amount=25.99,
-    date="2025-12-13",
-    group_id="43404128"
-)
+This is an early release optimized for **two-person expense splitting** (couples, roommates). The following features are not yet supported:
 
-if not result["is_duplicate"]:
-    # Create expense
-    expense = mcp__splitwise__create_expense(
-        reservation_id=result["reservation_id"],
-        description="Amazon - Groceries",
-        amount=25.99,
-        date="2025-12-13",
-        group_id="43404128",
-        vishnu_user_id="4276888",
-        silas_user_id="52573204"
-    )
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Groups with 3+ members | Not supported | Hardcoded to payer + partner |
+| Multiple groups | Not supported | Single group_id in config |
+| Variable payer | Not supported | Payer always pays upfront |
+| Expense categories | Not supported | - |
+| Balance queries | Not supported | Use Splitwise app |
+| Payment/settle-up | Not supported | Use Splitwise app |
+| Expense editing | Not supported | Delete and recreate |
+| Receipt images | Not supported | - |
 
-    print(f"Created expense: {expense['url']}")
-    print(f"Vishnu owes: ${expense['vishnu_owes']}")
+Contributions welcome for any of these features!
+
+## Troubleshooting
+
+### "Missing required configuration fields"
+
+Ensure all required environment variables or config file fields are set:
+- `SPLITWISE_API_KEY` / `api_key`
+- `SPLITWISE_GROUP_ID` / `group_id`
+- `SPLITWISE_PAYER_ID` / `payer_id`
+- `SPLITWISE_PARTNER_ID` / `partner_id`
+
+### "Splitwise API error 401"
+
+Your API key is invalid or expired. Generate a new one at https://secure.splitwise.com/apps
+
+### "Reservation expired"
+
+Reservations expire after 5 minutes. Create the expense immediately after reserving, or reserve again.
+
+### Duplicate not detected
+
+1. Run `splitwise_sync_cache` to update the local cache
+2. Check that the expense date is within the duplicate detection window (default: 7 days)
+
+## Development
+
+```bash
+# Install dev dependencies
+pip install -e .[dev]
+
+# Run tests
+PYTHONPATH=src pytest tests/ -v
+
+# Run the server for testing
+python -m splitwise_mcp.server
 ```
 
-## Migration from Scripts
+## License
 
-**Before** (script-based):
-```python
-# sync_splitwise.py
-dup_check = cache.check_duplicate(desc, amount, date)
-if not dup_check['is_duplicate']:
-    expense = client.create_expense(...)
-    cache.sync_expenses([expense])  # ← 49-second race window!
-```
-
-**After** (MCP-based):
-```python
-# Via MCP tools
-reservation = mcp__splitwise__reserve_expense(...)  # ← Atomic!
-if not reservation['is_duplicate']:
-    expense = mcp__splitwise__create_expense(
-        reservation_id=reservation['reservation_id'],
-        ...
-    )
-```
-
-## Error Handling
-
-All tools return structured errors:
-
-```json
-{
-  "error": "Reservation temp_abc123 has expired",
-  "status": "error",
-  "tool": "splitwise_create_expense"
-}
-```
-
-HTTP-like status codes:
-- `400`: Invalid input (missing arguments, validation error)
-- `410`: Reservation expired
-- `500`: Internal server error
-- `502`: Splitwise API error
-
-## Benefits
-
-1. **Prevents Bypasses**: Agent can only call MCP tools (can't create workaround scripts)
-2. **Atomic Operations**: Reservation pattern eliminates race conditions
-3. **Validated Calculations**: Server performs split math (no hallucinations)
-4. **Type Safety**: MCP schemas validate inputs
-5. **Better Error Handling**: Structured errors instead of script exceptions
-
-## Next Steps
-
-1. Add MCP server to `.mcp.json` configuration
-2. Update Expense Splitter skill to use MCP tools
-3. Test end-to-end workflow (scrape → sync)
-4. Benchmark performance vs script-based approach
-
-## References
-
-- [Model Context Protocol Specification](https://modelcontextprotocol.io/docs)
-- [Python MCP SDK](https://github.com/modelcontextprotocol/python-sdk)
-- [Splitwise API v3.0 Documentation](https://dev.splitwise.com/)
-- Incident Retros: `../RETRO_DUPLICATE_FAILURES.md`, `../DEEP_RETRO_ALL_FAILURES.md`
+MIT License - see [LICENSE](LICENSE) file for details.

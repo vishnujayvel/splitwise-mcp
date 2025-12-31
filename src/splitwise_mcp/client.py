@@ -35,13 +35,13 @@ class SplitwiseClient:
             config: Configuration dictionary with keys:
                 - api_key: Splitwise API key
                 - group_id: Splitwise group ID
-                - vishnu_user_id: Vishnu's Splitwise user ID
-                - silas_user_id: Silas's Splitwise user ID
+                - payer_id: Primary payer's Splitwise user ID
+                - partner_id: Partner's Splitwise user ID
         """
         self.api_key = config["api_key"]
         self.group_id = config["group_id"]
-        self.vishnu_user_id = config["vishnu_user_id"]
-        self.silas_user_id = config["silas_user_id"]
+        self.payer_id = config["payer_id"]
+        self.partner_id = config["partner_id"]
         self.base_url = self.API_BASE_URL
 
     def create_expense(
@@ -59,8 +59,8 @@ class SplitwiseClient:
             description: Expense description
             amount: Total amount
             date: Date in YYYY-MM-DD format
-            split_ratio: Split ratio - "50/50", "100/0" (100% Vishnu), or "0/100" (100% Silas)
-            order_id: Optional Amazon order ID (added to details field for traceability)
+            split_ratio: Split ratio - "50/50", "100/0" (100% payer), or "0/100" (100% partner)
+            order_id: Optional order ID (added to details field for traceability)
 
         Returns:
             Created expense dictionary from API response
@@ -69,7 +69,7 @@ class SplitwiseClient:
             SplitwiseError: If API returns error status
         """
         # Calculate split amounts based on ratio
-        vishnu_owed, silas_owed = self._calculate_split(amount, split_ratio)
+        payer_owed, partner_owed = self._calculate_split(amount, split_ratio)
 
         # Build form-encoded data (Splitwise API v3.0 uses form encoding, not JSON)
         data = {
@@ -77,14 +77,14 @@ class SplitwiseClient:
             "description": description,
             "date": date,
             "group_id": self.group_id,
-            # Vishnu always pays (paid_share = amount)
-            "users__0__user_id": self.vishnu_user_id,
+            # Payer always pays upfront (paid_share = amount)
+            "users__0__user_id": self.payer_id,
             "users__0__paid_share": f"{amount:.2f}",
-            "users__0__owed_share": f"{vishnu_owed:.2f}",
-            # Silas never pays upfront
-            "users__1__user_id": self.silas_user_id,
+            "users__0__owed_share": f"{payer_owed:.2f}",
+            # Partner never pays upfront
+            "users__1__user_id": self.partner_id,
             "users__1__paid_share": "0.00",
-            "users__1__owed_share": f"{silas_owed:.2f}",
+            "users__1__owed_share": f"{partner_owed:.2f}",
         }
 
         # Add order ID to details field for traceability
@@ -253,26 +253,26 @@ class SplitwiseClient:
 
         Args:
             amount: Total amount
-            split_ratio: Format "X/Y" where X is Vishnu's percentage, Y is Silas's percentage
+            split_ratio: Format "X/Y" where X is payer's percentage, Y is partner's percentage
                         Examples: "50/50", "75/25", "100/0", "0/100"
 
         Returns:
-            Tuple of (vishnu_owed, silas_owed)
+            Tuple of (payer_owed, partner_owed)
         """
         # Parse the split ratio
         try:
             parts = split_ratio.split("/")
             if len(parts) != 2:
                 raise ValueError(f"Invalid split ratio format: {split_ratio}")
-            vishnu_pct = int(parts[0])
-            silas_pct = int(parts[1])
-            if vishnu_pct + silas_pct != 100:
+            payer_pct = int(parts[0])
+            partner_pct = int(parts[1])
+            if payer_pct + partner_pct != 100:
                 raise ValueError(f"Split ratio must sum to 100: {split_ratio}")
         except ValueError as e:
             raise ValueError(f"Invalid split ratio: {split_ratio}. Use format 'X/Y' where X+Y=100")
 
         # Calculate amounts
-        vishnu_owed = round(amount * vishnu_pct / 100, 2)
-        # Give Silas the remainder to ensure exact total
-        silas_owed = round(amount - vishnu_owed, 2)
-        return (vishnu_owed, silas_owed)
+        payer_owed = round(amount * payer_pct / 100, 2)
+        # Give partner the remainder to ensure exact total
+        partner_owed = round(amount - payer_owed, 2)
+        return (payer_owed, partner_owed)

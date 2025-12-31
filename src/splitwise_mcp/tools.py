@@ -144,16 +144,16 @@ async def handle_create_expense(
             - amount: float
             - date: str (YYYY-MM-DD)
             - group_id: str
-            - vishnu_user_id: str
-            - silas_user_id: str
+            - payer_id: str
+            - partner_id: str
             - order_id: str (optional)
 
     Returns:
         {
             "status": "created",
             "expense_id": str,
-            "vishnu_owes": float,
-            "silas_owes": float,
+            "payer_owes": float,
+            "partner_owes": float,
             "total": float,
             "url": str
         }
@@ -167,18 +167,18 @@ async def handle_create_expense(
         order_id = arguments.get("order_id")
 
         # Verify client user IDs match arguments (validation)
-        vishnu_user_id = arguments["vishnu_user_id"]
-        silas_user_id = arguments["silas_user_id"]
+        payer_id = arguments["payer_id"]
+        partner_id = arguments["partner_id"]
 
-        if splitwise_client.vishnu_user_id != vishnu_user_id:
+        if splitwise_client.payer_id != payer_id:
             raise ValueError(
-                f"vishnu_user_id mismatch: config={splitwise_client.vishnu_user_id}, "
-                f"argument={vishnu_user_id}"
+                f"payer_id mismatch: config={splitwise_client.payer_id}, "
+                f"argument={payer_id}"
             )
-        if splitwise_client.silas_user_id != silas_user_id:
+        if splitwise_client.partner_id != partner_id:
             raise ValueError(
-                f"silas_user_id mismatch: config={splitwise_client.silas_user_id}, "
-                f"argument={silas_user_id}"
+                f"partner_id mismatch: config={splitwise_client.partner_id}, "
+                f"argument={partner_id}"
             )
 
         # Get split ratio (default 50/50)
@@ -220,15 +220,15 @@ async def handle_create_expense(
 
         # Calculate validated split amounts based on split_ratio
         parts = split_ratio.split("/")
-        vishnu_pct = int(parts[0])
-        vishnu_owes = round(amount * vishnu_pct / 100, 2)
-        silas_owes = round(amount - vishnu_owes, 2)
+        payer_pct = int(parts[0])
+        payer_owes = round(amount * payer_pct / 100, 2)
+        partner_owes = round(amount - payer_owes, 2)
 
         return {
             "status": "created",
             "expense_id": expense_id,
-            "vishnu_owes": vishnu_owes,
-            "silas_owes": silas_owes,
+            "payer_owes": payer_owes,
+            "partner_owes": partner_owes,
             "total": amount,
             "url": f"https://secure.splitwise.com/#/expenses/{expense_id}"
         }
@@ -347,8 +347,8 @@ async def handle_get_expenses(
                     "description": str,
                     "amount": float,
                     "date": str,
-                    "vishnu_owes": float,
-                    "silas_owes": float
+                    "payer_owes": float,
+                    "partner_owes": float
                 }
             ],
             "total_count": int
@@ -368,17 +368,17 @@ async def handle_get_expenses(
         # Format expenses for output
         formatted_expenses = []
         for exp in expenses:
-            # Calculate split amounts
-            vishnu_owes = round(exp.cost / 2, 2)
-            silas_owes = round(exp.cost - vishnu_owes, 2)
+            # Calculate split amounts (default 50/50 for cached expenses)
+            payer_owes = round(exp.cost / 2, 2)
+            partner_owes = round(exp.cost - payer_owes, 2)
 
             formatted_expenses.append({
                 "id": exp.expense_id,
                 "description": exp.description,
                 "amount": exp.cost,
                 "date": exp.date,
-                "vishnu_owes": vishnu_owes,
-                "silas_owes": silas_owes
+                "payer_owes": payer_owes,
+                "partner_owes": partner_owes
             })
 
         return {

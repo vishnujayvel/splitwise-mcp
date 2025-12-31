@@ -43,8 +43,8 @@ class TestSoftDeleteFiltering:
         config = {
             "api_key": "test_key",
             "group_id": "123",
-            "vishnu_user_id": "1",
-            "silas_user_id": "2"
+            "payer_id": "1",
+            "partner_id": "2"
         }
         client = SplitwiseClient(config)
 
@@ -71,8 +71,8 @@ class TestSoftDeleteFiltering:
         config = {
             "api_key": "test_key",
             "group_id": "123",
-            "vishnu_user_id": "1",
-            "silas_user_id": "2"
+            "payer_id": "1",
+            "partner_id": "2"
         }
         client = SplitwiseClient(config)
 
