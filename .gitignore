@@ -31,8 +31,8 @@ ENV/
 *.swp
 *.swo
 
-# Claude Code settings (local only, specs/steering are versioned on internal branch)
-.claude/settings.json
+# Claude Code (specs/steering are on internal branch, not public)
+.claude/
 
 # Testing
 .pytest_cache/
