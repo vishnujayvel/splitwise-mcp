@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 import requests
 from typing import Dict, Any, Optional
 
-from .splitting import REMAINDER_CHOICES, calculate_split
+from .splitting import REMAINDER_CHOICES, calculate_split, to_cents
 
 # Seconds to wait for Splitwise before giving up on a request
 REQUEST_TIMEOUT = 30
@@ -94,18 +94,22 @@ class SplitwiseClient:
         Raises:
             SplitwiseError: If API returns error status
         """
-        # Calculate split amounts based on ratio
-        payer_owed, partner_owed = self._calculate_split(amount, split_ratio)
+        # Normalize the amount to cents ONCE (ROUND_HALF_UP) so cost, paid_share
+        # and the owed shares all come from the same exact value. Sub-cent inputs
+        # are rounded, not rejected: callers pass floats (sums, conversions) where
+        # tiny noise like 0.1 + 0.2 is legitimate.
+        total = to_cents(amount)
+        payer_owed, partner_owed = self._calculate_split(total, split_ratio)
 
         # Build form-encoded data (Splitwise API v3.0 uses form encoding, not JSON)
         data = {
-            "cost": f"{amount:.2f}",
+            "cost": f"{total:.2f}",
             "description": description,
             "date": date,
             "group_id": self.group_id,
             # Payer always pays upfront (paid_share = amount)
             "users__0__user_id": self.payer_id,
-            "users__0__paid_share": f"{amount:.2f}",
+            "users__0__paid_share": f"{total:.2f}",
             "users__0__owed_share": f"{payer_owed:.2f}",
             # Partner never pays upfront
             "users__1__user_id": self.partner_id,
@@ -297,31 +301,70 @@ class SplitwiseClient:
 
     def get_partner_balance(self, currency: str = "USD") -> Decimal:
         """
-        Splitwise's own net balance between partner and payer, in ``currency``.
+        Pairwise net balance between partner and payer, in ``currency``.
 
         Sign convention: POSITIVE = partner owes payer, NEGATIVE = payer owes
-        partner. Splitwise reports each member's balance as positive when that
-        member is owed money, so this is the partner's balance negated.
-        Splitwise omits currencies a member is settled in, so a missing
-        ``currency`` entry (or an empty ``balance[]``) is 0.00.
+        partner.
+
+        A member's own ``balance[]`` is their total across the whole group, so
+        it is wrong when the group has more than two members (debt to a third
+        member would show up as debt to the payer). Instead the pairwise figure
+        is netted from the group's debt records: ``original_debts`` when
+        present, else ``simplified_debts``; each record is
+        ``{from, to, amount, currency_code}`` meaning ``from`` owes ``to``.
+        Result = (partner -> payer) - (payer -> partner), in ``currency`` only.
+
+        With exactly two members and no debt records the pair is the whole
+        group, so the member balance is used (a settled group reports none).
+        With more than two members and no debt records the pairwise figure
+        cannot be derived, so this raises rather than guess.
 
         Raises:
-            SplitwiseError: If the group cannot be fetched or the partner is
-                not a member of it.
+            SplitwiseError: If the group cannot be fetched, the partner is not a
+                member, a debt amount is malformed, or the pairwise balance
+                cannot be derived for a group of more than two members.
         """
         group = self.get_group()
-        for member in group.get("members") or []:
-            if str(member.get("id")) != str(self.partner_id):
-                continue
-            for entry in member.get("balance") or []:
-                if entry.get("currency_code") == currency:
-                    try:
-                        amount = Decimal(str(entry.get("amount")))
-                    except InvalidOperation as e:
-                        raise SplitwiseError(f"Bad balance amount: {entry!r}") from e
-                    return -amount if amount else Decimal("0.00")
-            return Decimal("0.00")
-        raise SplitwiseError(f"Partner {self.partner_id} is not a member of group {self.group_id}")
+        members = group.get("members") or []
+        partner = str(self.partner_id)
+        payer = str(self.payer_id)
+        member = next((m for m in members if str(m.get("id")) == partner), None)
+        if member is None:
+            raise SplitwiseError(f"Partner {partner} is not a member of group {self.group_id}")
+
+        debts = group.get("original_debts")
+        if not debts:
+            debts = group.get("simplified_debts")
+        if debts:
+            net = Decimal("0.00")
+            for debt in debts:
+                if debt.get("currency_code") != currency:
+                    continue
+                try:
+                    amount = Decimal(str(debt.get("amount")))
+                except InvalidOperation as e:
+                    raise SplitwiseError(f"Bad debt amount: {debt!r}") from e
+                src, dst = str(debt.get("from")), str(debt.get("to"))
+                if src == partner and dst == payer:
+                    net += amount
+                elif src == payer and dst == partner:
+                    net -= amount
+            return net if net else Decimal("0.00")
+
+        if len(members) > 2:
+            raise SplitwiseError(
+                f"Group {self.group_id} has {len(members)} members and no debt records; "
+                "cannot derive the payer/partner balance"
+            )
+        # Two-member group: the partner's group balance is the pairwise balance.
+        for entry in member.get("balance") or []:
+            if entry.get("currency_code") == currency:
+                try:
+                    amount = Decimal(str(entry.get("amount")))
+                except InvalidOperation as e:
+                    raise SplitwiseError(f"Bad balance amount: {entry!r}") from e
+                return -amount if amount else Decimal("0.00")
+        return Decimal("0.00")
 
     def delete_expense(self, expense_id: str) -> Dict[str, Any]:
         """
@@ -394,7 +437,7 @@ class SplitwiseClient:
 
         return result["comment"]
 
-    def calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
+    def calculate_split(self, amount: "float | Decimal", split_ratio: str) -> tuple[float, float]:
         """
         Public wrapper around :meth:`_calculate_split`.
 
@@ -403,7 +446,7 @@ class SplitwiseClient:
         """
         return self._calculate_split(amount, split_ratio)
 
-    def _calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
+    def _calculate_split(self, amount: "float | Decimal", split_ratio: str) -> tuple[float, float]:
         """
         Calculate owed shares (payer, partner) for ``split_ratio``.
 

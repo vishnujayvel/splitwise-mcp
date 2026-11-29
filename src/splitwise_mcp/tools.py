@@ -4,15 +4,16 @@ MCP tool handlers for Splitwise operations.
 Each handler processes tool arguments and returns structured results.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import requests
 
 from .cache import CacheManager
 from .client import SplitwiseClient, SplitwiseError
-from .splitting import calculate_split
+from .splitting import calculate_split, to_cents
 
 # Subtracted from the sync watermark to absorb clock skew between hosts
 SYNC_OVERLAP_SECONDS = 60
@@ -428,9 +429,32 @@ async def handle_sync_cache(
         }
 
 
+def _stored_shares(raw_json, payer_id, partner_id):
+    """
+    Owed shares recorded by Splitwise for (payer, partner), or None.
+
+    Reads ``users[].owed_share`` from the cached API JSON, so an expense is
+    reported exactly as stored (including a ``remainder_to="payer"`` cent).
+    Returns None when the JSON is missing/malformed, either user is absent, or
+    the stored owed shares do not add up to the cost, so the caller recomputes.
+    """
+    try:
+        data = json.loads(raw_json) if raw_json else None
+        users = {str(u.get("user_id")): u for u in (data or {}).get("users") or []}
+        payer = users[str(payer_id)]
+        partner = users[str(partner_id)]
+        owed = (Decimal(str(payer["owed_share"])), Decimal(str(partner["owed_share"])))
+        if sum(owed) != to_cents(data["cost"]):
+            return None
+        return float(owed[0]), float(owed[1])
+    except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+        return None
+
+
 async def handle_get_expenses(
     cache_manager: CacheManager,
-    arguments: Dict[str, Any]
+    arguments: Dict[str, Any],
+    splitwise_client: Optional[SplitwiseClient] = None,
 ) -> Dict[str, Any]:
     """
     Handle splitwise_get_expenses tool.
@@ -471,9 +495,21 @@ async def handle_get_expenses(
         # Format expenses for output
         formatted_expenses = []
         for exp in expenses:
-            # Calculate split amounts (default 50/50 for cached expenses;
-            # any odd cent goes to the partner, matching create_expense)
-            payer_owes, partner_owes = calculate_split(exp.cost, "50/50")
+            # Prefer the shares Splitwise stored (cached raw_json users); fall
+            # back to a 50/50 recompute using the configured remainder_to.
+            stored = None
+            remainder_to = "partner"
+            if splitwise_client is not None:
+                remainder_to = splitwise_client.remainder_to
+                stored = _stored_shares(
+                    exp.raw_json, splitwise_client.payer_id, splitwise_client.partner_id
+                )
+            if stored is not None:
+                payer_owes, partner_owes = stored
+            else:
+                payer_owes, partner_owes = calculate_split(
+                    exp.cost, "50/50", remainder_to=remainder_to
+                )
 
             formatted_expenses.append({
                 "id": exp.expense_id,

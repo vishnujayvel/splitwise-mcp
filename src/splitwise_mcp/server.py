@@ -336,7 +336,7 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
         elif name == "splitwise_sync_cache":
             result = await handle_sync_cache(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_get_expenses":
-            result = await handle_get_expenses(cache_manager, arguments)
+            result = await handle_get_expenses(cache_manager, arguments, splitwise_client)
         elif name == "splitwise_delete_expense":
             result = await handle_delete_expense(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_find_by_order_id":
