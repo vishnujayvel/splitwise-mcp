@@ -187,7 +187,7 @@ async def list_tools() -> list[Tool]:
                                 "date": {"type": "string", "description": "Expense date in YYYY-MM-DD format"},
                                 "split_ratio": {"type": "string", "description": "Same formats as splitwise_create_expense: 'X/Y' percentages or 'payer:X,partner:Y' exact dollars. Default '50/50'"},
                                 "comment": {"type": ["string", "null"], "description": "Comment to add to the created expense"},
-                                "category": {"type": ["string", "null"], "description": "Numeric Splitwise category id (as a number or numeric string); non-numeric values are ignored"}
+                                "category": {"type": ["integer", "string", "null"], "description": "Numeric Splitwise category id (as a number or numeric string); non-numeric values are ignored"}
                             },
                             "required": ["order_id", "title", "cost", "date"]
                         }

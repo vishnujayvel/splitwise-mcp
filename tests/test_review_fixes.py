@@ -167,3 +167,11 @@ class TestPairwisePartnerBalance:
     def test_partner_not_in_group_raises(self):
         with group([(1, []), (3, [])], original_debts=[]), pytest.raises(SplitwiseError):
             SplitwiseClient(CONFIG).get_partner_balance()
+
+
+def test_push_batch_schema_accepts_numeric_category_ids():
+    import asyncio
+    from splitwise_mcp.server import list_tools
+    tools = {t.name: t for t in asyncio.run(list_tools())}
+    item = tools["splitwise_push_batch"].inputSchema["properties"]["expenses"]["items"]
+    assert "integer" in item["properties"]["category"]["type"]
