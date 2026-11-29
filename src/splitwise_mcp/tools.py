@@ -5,7 +5,10 @@ Each handler processes tool arguments and returns structured results.
 """
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict
+
+import requests
 
 from .cache import CacheManager
 from .client import SplitwiseClient, SplitwiseError
@@ -317,7 +320,13 @@ async def handle_sync_cache(
             "last_sync_at": str (same as last_sync),
             "last_successful_sync": str or None (actual, un-backdated start time
                 of the last complete sync; use this for freshness checks),
-            "cache_size": int
+            "cache_size": int,
+            "partner_balance": str or None (USD, "12.34"; POSITIVE = partner owes
+                payer, NEGATIVE = payer owes partner; Splitwise's own group
+                balance, also stored in splitwise_sync_state),
+            "partner_balance_at": str or None (UTC ISO-8601 of that fetch),
+            "balance_error": str or None (set if the group fetch failed; the
+                sync itself still succeeded)
         }
     """
     try:
@@ -372,6 +381,21 @@ async def handle_sync_cache(
             )
         last_sync = cache_manager.get_last_sync()
 
+        # Record Splitwise's own group balance. A cached subset of expenses can
+        # never reproduce it, so it is fetched, not computed. A failure here
+        # must not fail the sync; it is reported instead.
+        partner_balance = None
+        partner_balance_at = None
+        balance_error = None
+        try:
+            balance = splitwise_client.get_partner_balance()
+            partner_balance = f"{Decimal(balance):.2f}"
+            partner_balance_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            cache_manager.set_sync_state("partner_balance", partner_balance)
+            cache_manager.set_sync_state("partner_balance_at", partner_balance_at)
+        except (SplitwiseError, requests.RequestException, ArithmeticError, TypeError, ValueError) as e:
+            balance_error = f"Could not fetch group balance: {e}"
+
         # Get current cache size
         all_expenses = cache_manager.get_expenses_for_timeframe(
             start_date="2020-01-01",  # Far past date to get all
@@ -379,6 +403,9 @@ async def handle_sync_cache(
         )
 
         return {
+            "partner_balance": partner_balance,
+            "partner_balance_at": partner_balance_at,
+            "balance_error": balance_error,
             "synced_count": len(expenses),
             "mode": mode,
             "updated_after": updated_after,

@@ -5,6 +5,8 @@ Based on Splitwise API v3.0 patterns from Splitsage Chrome extension.
 Migrated from scripts/splitwise_client.py for use in MCP server.
 """
 
+from decimal import Decimal, InvalidOperation
+
 import requests
 from typing import Dict, Any, Optional
 
@@ -29,6 +31,7 @@ class SplitwiseClient:
     API_BASE_URL = "https://secure.splitwise.com/api/v3.0"
     ENDPOINT_CREATE_EXPENSE = "/create_expense"
     ENDPOINT_GET_EXPENSES = "/get_expenses"
+    ENDPOINT_GET_GROUP = "/get_group/{group_id}"
     ENDPOINT_DELETE_EXPENSE = "/delete_expense/{expense_id}"
     ENDPOINT_COMMENTS = "/expenses/{expense_id}/comments"
     ENDPOINT_CREATE_COMMENT = "/create_comment"
@@ -270,6 +273,55 @@ class SplitwiseClient:
             offset += page_size
 
         return collected
+
+    def get_group(self) -> dict[str, Any]:
+        """
+        Fetch the configured group (members with per-currency ``balance[]``).
+
+        Raises:
+            SplitwiseError: If API returns error status or no group in response
+        """
+        response = requests.get(
+            f"{self.base_url}{self.ENDPOINT_GET_GROUP.format(group_id=self.group_id)}",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code != 200:
+            raise SplitwiseError(
+                f"Get group error {response.status_code}: {response.text}"
+            )
+        group = response.json().get("group")
+        if not isinstance(group, dict):
+            raise SplitwiseError("Unexpected get_group response: no 'group'")
+        return group
+
+    def get_partner_balance(self, currency: str = "USD") -> Decimal:
+        """
+        Splitwise's own net balance between partner and payer, in ``currency``.
+
+        Sign convention: POSITIVE = partner owes payer, NEGATIVE = payer owes
+        partner. Splitwise reports each member's balance as positive when that
+        member is owed money, so this is the partner's balance negated.
+        Splitwise omits currencies a member is settled in, so a missing
+        ``currency`` entry (or an empty ``balance[]``) is 0.00.
+
+        Raises:
+            SplitwiseError: If the group cannot be fetched or the partner is
+                not a member of it.
+        """
+        group = self.get_group()
+        for member in group.get("members") or []:
+            if str(member.get("id")) != str(self.partner_id):
+                continue
+            for entry in member.get("balance") or []:
+                if entry.get("currency_code") == currency:
+                    try:
+                        amount = Decimal(str(entry.get("amount")))
+                    except InvalidOperation as e:
+                        raise SplitwiseError(f"Bad balance amount: {entry!r}") from e
+                    return -amount if amount else Decimal("0.00")
+            return Decimal("0.00")
+        raise SplitwiseError(f"Partner {self.partner_id} is not a member of group {self.group_id}")
 
     def delete_expense(self, expense_id: str) -> Dict[str, Any]:
         """
