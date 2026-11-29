@@ -315,6 +315,8 @@ async def handle_sync_cache(
             "last_sync": str (UTC watermark the next incremental sync will use),
             "previous_last_sync": str or None,
             "last_sync_at": str (same as last_sync),
+            "last_successful_sync": str or None (actual, un-backdated start time
+                of the last complete sync; use this for freshness checks),
             "cache_size": int
         }
     """
@@ -328,8 +330,9 @@ async def handle_sync_cache(
         previous_last_sync = cache_manager.get_last_sync()
         # Capture BEFORE the request so anything changed during the sync is
         # re-fetched next time; back off a minute to absorb clock skew.
+        started_at = datetime.now(timezone.utc)
         watermark = (
-            datetime.now(timezone.utc) - timedelta(seconds=SYNC_OVERLAP_SECONDS)
+            started_at - timedelta(seconds=SYNC_OVERLAP_SECONDS)
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         if explicit_updated_after:
@@ -363,6 +366,10 @@ async def handle_sync_cache(
         # Only a complete, non-explicit fetch may advance the watermark
         if mode != "window" and not limit:
             cache_manager.set_last_sync(watermark)
+            # Un-backdated start time: what freshness checks compare against
+            cache_manager.set_last_successful_sync(
+                started_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            )
         last_sync = cache_manager.get_last_sync()
 
         # Get current cache size
@@ -378,6 +385,7 @@ async def handle_sync_cache(
             "last_sync": last_sync,
             "previous_last_sync": previous_last_sync,
             "last_sync_at": last_sync,
+            "last_successful_sync": cache_manager.get_last_successful_sync(),
             "cache_size": len(all_expenses)
         }
 

@@ -112,6 +112,20 @@ class TestIncrementalSync:
         assert result["mode"] == "window"
         assert cache.get_last_sync() == first["last_sync"]
 
+    def test_last_successful_sync_is_not_backdated(self, cache):
+        client = fake_client([expense(1)], [expense(2)])
+        first = run(cache, client)
+        lss = first["last_successful_sync"]
+        assert lss == cache.get_last_successful_sync()
+        assert lss > first["last_sync"]  # watermark is backdated, this is not
+        run(cache, client, since_date="2026-01-01")
+        assert cache.get_last_successful_sync() == lss
+
+    def test_limited_sync_leaves_last_successful_sync_unset(self, cache):
+        client = fake_client([expense(1)])
+        result = run(cache, client, limit=5)
+        assert result["last_successful_sync"] is None
+
     def test_explicit_updated_after_wins_over_since_date(self, cache):
         client = fake_client([])
         run(cache, client, updated_after="2026-02-02T03:04:05Z", since_date="2026-01-01")

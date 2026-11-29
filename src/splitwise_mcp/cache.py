@@ -129,6 +129,14 @@ class CacheManager:
         """Record the watermark used as updated_after by the next incremental sync."""
         self.set_sync_state('last_sync', timestamp)
 
+    def get_last_successful_sync(self) -> Optional[str]:
+        """UTC ISO-8601 time the last complete sync actually started fetching (not backdated)."""
+        return self.get_sync_state('last_successful_sync')
+
+    def set_last_successful_sync(self, timestamp: str) -> None:
+        """Record when a complete sync really ran; used for cache-freshness checks."""
+        self.set_sync_state('last_successful_sync', timestamp)
+
     def sync_expenses(self, expenses: List[Dict[str, Any]]):
         """
         Sync expenses from Splitwise API to local cache.
