@@ -11,7 +11,6 @@ Date: December 14, 2025
 """
 
 import pytest
-import sqlite3
 import tempfile
 import os
 from unittest.mock import Mock, patch

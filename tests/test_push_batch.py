@@ -63,7 +63,7 @@ class FakeSplitwise:
         self.creates = []
         self.comments = []
 
-    def __call__(self, url, headers=None, data=None):
+    def __call__(self, url, headers=None, data=None, **kwargs):
         resp = Mock()
         if url.endswith("/create_expense"):
             self.creates.append(data)

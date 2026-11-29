@@ -64,8 +64,10 @@ def _validate_row(row: Any) -> Optional[str]:
         return "Field cost must be greater than zero"
     date = row.get("date")
     try:
-        datetime.strptime(date, "%Y-%m-%d")
-    except (TypeError, ValueError):
+        datetime.strptime(str(date), "%Y-%m-%d")
+    except ValueError:
+        return "Field date must be YYYY-MM-DD"
+    if not isinstance(date, str):
         return "Field date must be YYYY-MM-DD"
     ratio = row.get("split_ratio")
     if ratio is not None and not isinstance(ratio, str):

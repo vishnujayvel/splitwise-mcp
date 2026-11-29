@@ -268,7 +268,7 @@ async def handle_create_expense(
         if "reservation_id" in arguments:
             try:
                 cache_manager.cancel_reservation(arguments["reservation_id"])
-            except:
+            except Exception:
                 pass  # Reservation already cancelled or expired
 
         return {

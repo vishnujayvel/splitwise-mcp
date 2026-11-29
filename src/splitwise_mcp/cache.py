@@ -81,7 +81,7 @@ class CacheManager:
         # Add order_id column if it doesn't exist (migration for existing DBs)
         try:
             cursor.execute("ALTER TABLE splitwise_reservations ADD COLUMN order_id TEXT")
-        except:
+        except sqlite3.OperationalError:
             pass  # Column already exists
 
         # Key/value sync state (e.g. last_sync watermark for incremental sync)
@@ -436,7 +436,7 @@ class CacheManager:
                 'existing_expense_id': None
             }
 
-        except Exception as e:
+        except Exception:
             self.conn.rollback()
             raise
 

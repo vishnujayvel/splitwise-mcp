@@ -10,6 +10,9 @@ from typing import Dict, Any, Optional
 
 from .splitting import REMAINDER_CHOICES, calculate_split
 
+# Seconds to wait for Splitwise before giving up on a request
+REQUEST_TIMEOUT = 30
+
 
 class SplitwiseError(Exception):
     """Raised when Splitwise API returns an error."""
@@ -122,7 +125,8 @@ class SplitwiseClient:
         response = requests.post(
             f"{self.base_url}{self.ENDPOINT_CREATE_EXPENSE}",
             headers=headers,
-            data=data  # Form-encoded, not JSON
+            data=data,  # Form-encoded, not JSON
+            timeout=REQUEST_TIMEOUT
         )
 
         # Check for errors
@@ -181,7 +185,7 @@ class SplitwiseClient:
             f"&limit={limit}"
         )
 
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise SplitwiseError(
@@ -248,6 +252,7 @@ class SplitwiseClient:
                 f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}",
                 headers=headers,
                 params=page_params,
+                timeout=REQUEST_TIMEOUT,
             )
 
             if response.status_code != 200:
@@ -285,7 +290,7 @@ class SplitwiseClient:
 
         url = f"{self.base_url}{self.ENDPOINT_DELETE_EXPENSE.format(expense_id=expense_id)}"
 
-        response = requests.post(url, headers=headers)
+        response = requests.post(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise SplitwiseError(
@@ -321,7 +326,8 @@ class SplitwiseClient:
         response = requests.post(
             f"{self.base_url}{self.ENDPOINT_CREATE_COMMENT}",
             headers=headers,
-            data=data  # Form-encoded, not JSON
+            data=data,  # Form-encoded, not JSON
+            timeout=REQUEST_TIMEOUT
         )
 
         if response.status_code != 200:
