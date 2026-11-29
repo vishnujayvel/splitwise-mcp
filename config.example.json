@@ -3,6 +3,7 @@
     "api_key": "YOUR_SPLITWISE_API_KEY",
     "group_id": "YOUR_GROUP_ID",
     "payer_id": "YOUR_USER_ID",
-    "partner_id": "PARTNER_USER_ID"
+    "partner_id": "PARTNER_USER_ID",
+    "remainder_to": "partner"
   }
 }

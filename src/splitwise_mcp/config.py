@@ -20,7 +20,8 @@ def load_config() -> dict:
     3. Config file at ./config.json
 
     Returns:
-        dict: Configuration with keys: api_key, group_id, payer_id, partner_id
+        dict: Configuration with keys: api_key, group_id, payer_id, partner_id,
+              remainder_to ("partner" by default)
 
     Raises:
         ConfigurationError: If required configuration is missing
@@ -46,6 +47,8 @@ def load_config() -> dict:
                 config["group_id"] = splitwise_config.get("group_id", "")
                 config["payer_id"] = splitwise_config.get("payer_id", "")
                 config["partner_id"] = splitwise_config.get("partner_id", "")
+                if splitwise_config.get("remainder_to"):
+                    config["remainder_to"] = splitwise_config["remainder_to"]
         except (json.JSONDecodeError, IOError) as e:
             raise ConfigurationError(f"Failed to read config file {config_file_path}: {e}")
 
@@ -58,6 +61,15 @@ def load_config() -> dict:
         config["payer_id"] = os.environ["SPLITWISE_PAYER_ID"]
     if os.environ.get("SPLITWISE_PARTNER_ID"):
         config["partner_id"] = os.environ["SPLITWISE_PARTNER_ID"]
+    if os.environ.get("SPLITWISE_REMAINDER_TO"):
+        config["remainder_to"] = os.environ["SPLITWISE_REMAINDER_TO"]
+
+    # Optional: who owes the leftover cent when a split does not divide evenly
+    config["remainder_to"] = str(config.get("remainder_to") or "partner").strip().lower()
+    if config["remainder_to"] not in ("partner", "payer"):
+        raise ConfigurationError(
+            f"Invalid remainder_to: {config['remainder_to']!r}. Use 'partner' (default) or 'payer'"
+        )
 
     # Validate required fields
     required_fields = ["api_key", "group_id", "payer_id", "partner_id"]

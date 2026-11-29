@@ -6,8 +6,9 @@ Migrated from scripts/splitwise_client.py for use in MCP server.
 """
 
 import requests
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, Optional
+
+from .splitting import REMAINDER_CHOICES, calculate_split
 
 
 class SplitwiseError(Exception):
@@ -39,11 +40,19 @@ class SplitwiseClient:
                 - group_id: Splitwise group ID
                 - payer_id: Primary payer's Splitwise user ID
                 - partner_id: Partner's Splitwise user ID
+                - remainder_to: (optional) "partner" (default) or "payer"; who owes
+                  the leftover cent when a split does not divide evenly
         """
         self.api_key = config["api_key"]
         self.group_id = config["group_id"]
         self.payer_id = config["payer_id"]
         self.partner_id = config["partner_id"]
+        # Who absorbs the leftover cent when a split does not divide evenly
+        self.remainder_to = config.get("remainder_to") or "partner"
+        if self.remainder_to not in REMAINDER_CHOICES:
+            raise ValueError(
+                f"Invalid remainder_to: {self.remainder_to!r}. Use 'partner' or 'payer'"
+            )
         self.base_url = self.API_BASE_URL
 
     def create_expense(
@@ -301,107 +310,20 @@ class SplitwiseClient:
 
     def _calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
         """
-        Calculate owed shares based on split ratio.
+        Calculate owed shares (payer, partner) for ``split_ratio``.
 
-        Ensures that the two shares always sum to the exact total
-        by rounding one person down and giving the other person the remainder.
-
-        Args:
-            amount: Total amount
-            split_ratio: One of two forms:
-                - Percentages "X/Y" where X is payer's integer percentage, Y is
-                  partner's, and X+Y=100. Examples: "50/50", "75/25", "100/0", "0/100"
-                - Exact dollars "payer:X,partner:Y" where X and Y are dollar amounts
-                  (optional leading "$", whitespace tolerated, key order free) whose
-                  sum must equal ``amount`` within $0.01. Example:
-                  "payer:55.87,partner:44.13"
-
-        Returns:
-            Tuple of (payer_owed, partner_owed), each rounded to 2 decimals and
-            summing exactly to ``amount``.
+        Shares are whole cents and sum exactly to ``amount``. When a percentage
+        split does not divide evenly, the leftover cent(s) go to the person
+        configured by ``remainder_to`` (the partner by default). See
+        :mod:`splitwise_mcp.splitting` for the accepted ratio forms.
 
         Raises:
             ValueError: If the ratio is malformed or does not reconcile with amount.
         """
-        if ":" in split_ratio:
-            return self._calculate_exact_split(amount, split_ratio)
-
-        # Parse the split ratio
-        try:
-            parts = split_ratio.split("/")
-            if len(parts) != 2:
-                raise ValueError(f"Invalid split ratio format: {split_ratio}")
-            payer_pct = int(parts[0])
-            partner_pct = int(parts[1])
-            if payer_pct + partner_pct != 100:
-                raise ValueError(f"Split ratio must sum to 100: {split_ratio}")
-        except ValueError as e:
-            raise ValueError(f"Invalid split ratio: {split_ratio}. Use format 'X/Y' where X+Y=100")
-
-        # Calculate amounts
-        payer_owed = round(amount * payer_pct / 100, 2)
-        # Give partner the remainder to ensure exact total
-        partner_owed = round(amount - payer_owed, 2)
-        return (payer_owed, partner_owed)
-
-    def _calculate_exact_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
-        """
-        Parse the exact-dollar form "payer:X,partner:Y" (see _calculate_split).
-
-        Both keys are required; order, surrounding whitespace, and an optional
-        leading "$" on each value are tolerated. Shares are rounded to cents and
-        must sum to ``amount`` within $0.01; any 1-cent rounding gap is given to
-        partner so the shares sum exactly to ``amount``.
-        """
-        cent = Decimal("0.01")
-        hint = "Use format 'payer:X,partner:Y' with dollar amounts that sum to the expense amount"
-        shares: Dict[str, Decimal] = {}
-
-        for raw_part in split_ratio.split(","):
-            part = raw_part.strip()
-            if not part:
-                continue
-            if ":" not in part:
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Segment '{part}' has no ':'. {hint}")
-            name, _, value = part.partition(":")
-            name = name.strip().lower()
-            value = value.strip()
-            if value.startswith("$"):
-                value = value[1:].strip()
-            if name not in ("payer", "partner"):
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Unknown person '{name}'. {hint}")
-            if name in shares:
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Duplicate share for '{name}'. {hint}")
-            try:
-                share = Decimal(value)
-            except InvalidOperation:
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is not a number: '{value}'. {hint}")
-            if not share.is_finite():
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is not a finite number: '{value}'. {hint}")
-            if share < 0:
-                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is negative: {share}. {hint}")
-            shares[name] = share.quantize(cent, rounding=ROUND_HALF_UP)
-
-        missing = [k for k in ("payer", "partner") if k not in shares]
-        if missing:
-            raise ValueError(f"Invalid split ratio: {split_ratio}. Missing share for {', '.join(missing)}. {hint}")
-
-        payer_owed = shares["payer"]
-        partner_owed = shares["partner"]
-        total = Decimal(str(amount)).quantize(cent, rounding=ROUND_HALF_UP)
-        share_sum = payer_owed + partner_owed
-
-        if abs(share_sum - total) > cent:
-            raise ValueError(
-                f"Split shares do not match amount: payer={payer_owed} + partner={partner_owed} "
-                f"= {share_sum}, but amount is {total} (difference {share_sum - total})"
-            )
-
-        # Give partner any 1-cent rounding remainder so shares sum exactly to total
-        partner_owed = total - payer_owed
-        if partner_owed < 0:
-            raise ValueError(
-                f"Split shares do not match amount: payer={payer_owed} exceeds amount {total}"
-            )
-
-        return (float(payer_owed), float(partner_owed))
+        return calculate_split(
+            amount,
+            split_ratio,
+            payer_name="payer",
+            partner_name="partner",
+            remainder_to=self.remainder_to,
+        )

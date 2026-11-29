@@ -9,6 +9,7 @@ from typing import Any, Dict
 
 from .cache import CacheManager
 from .client import SplitwiseClient, SplitwiseError
+from .splitting import calculate_split
 
 
 async def handle_check_duplicate(
@@ -387,9 +388,9 @@ async def handle_get_expenses(
         # Format expenses for output
         formatted_expenses = []
         for exp in expenses:
-            # Calculate split amounts (default 50/50 for cached expenses)
-            payer_owes = round(exp.cost / 2, 2)
-            partner_owes = round(exp.cost - payer_owes, 2)
+            # Calculate split amounts (default 50/50 for cached expenses;
+            # any odd cent goes to the partner, matching create_expense)
+            payer_owes, partner_owes = calculate_split(exp.cost, "50/50")
 
             formatted_expenses.append({
                 "id": exp.expense_id,
