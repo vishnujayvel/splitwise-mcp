@@ -237,12 +237,11 @@ class CacheManager:
         3. Description similarity > 70% (word-based matching)
         4. Also check pending reservations (not yet confirmed)
 
-        Order-ID tie-break (added 2026-04-30): when a candidate carries an
-        explicit order_id and a fuzzy-matched existing entry ALSO carries an
-        order_id and they differ, the user has declared them distinct — skip
-        the dup flag. Order-ID is the authoritative identity per
-        data/memory/process_notes.md "Duplicate detection must be order-ID
-        primary". The fuzzy step is the fallback for entries that lack one.
+        Order-ID tie-break: when a candidate carries an explicit order_id and
+        a fuzzy-matched existing entry ALSO carries an order_id and they
+        differ, the caller has declared them distinct, so the duplicate flag is
+        skipped. The order ID is the authoritative identity; the fuzzy match is
+        the fallback for entries that lack one.
         """
         # Calculate date range
         target_date = datetime.strptime(date, '%Y-%m-%d')
