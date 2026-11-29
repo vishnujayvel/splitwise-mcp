@@ -22,6 +22,7 @@ class SplitwiseExpense:
     created_at: str
     group_id: str
     raw_json: str
+    order_id: Optional[str] = None
 
 
 class CacheManager:
@@ -165,7 +166,7 @@ class CacheManager:
             end_date = datetime.now().strftime('%Y-%m-%d')
 
         cursor.execute('''
-            SELECT expense_id, description, cost, date, created_at, group_id, raw_json
+            SELECT expense_id, description, cost, date, created_at, group_id, raw_json, order_id
             FROM splitwise_cache
             WHERE DATE(date) >= ? AND DATE(date) <= ?
             ORDER BY date DESC
@@ -180,7 +181,8 @@ class CacheManager:
                 date=row['date'],
                 created_at=row['created_at'],
                 group_id=row['group_id'],
-                raw_json=row['raw_json']
+                raw_json=row['raw_json'],
+                order_id=row['order_id'] if 'order_id' in row.keys() else None
             ))
 
         return expenses
@@ -192,7 +194,8 @@ class CacheManager:
         date: str,
         days_window: int = 7,
         amount_tolerance: float = 1.0,
-        similarity_threshold: float = 0.7
+        similarity_threshold: float = 0.7,
+        order_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Check if an expense is a duplicate using Splitsage's algorithm.
@@ -203,21 +206,12 @@ class CacheManager:
         3. Description similarity > 70% (word-based matching)
         4. Also check pending reservations (not yet confirmed)
 
-        Args:
-            description: Expense description to check
-            amount: Expense amount
-            date: Expense date (YYYY-MM-DD)
-            days_window: Number of days to check (default 7)
-            amount_tolerance: Max amount difference in dollars (default $1.00)
-            similarity_threshold: Min similarity score (default 0.7)
-
-        Returns:
-            {
-                'is_duplicate': bool,
-                'confidence': float,
-                'existing_expense_id': str or None,
-                'reason': str
-            }
+        Order-ID tie-break (added 2026-04-30): when a candidate carries an
+        explicit order_id and a fuzzy-matched existing entry ALSO carries an
+        order_id and they differ, the user has declared them distinct — skip
+        the dup flag. Order-ID is the authoritative identity per
+        data/memory/process_notes.md "Duplicate detection must be order-ID
+        primary". The fuzzy step is the fallback for entries that lack one.
         """
         # Calculate date range
         target_date = datetime.strptime(date, '%Y-%m-%d')
@@ -239,6 +233,10 @@ class CacheManager:
                 )
 
                 if similarity > similarity_threshold:
+                    existing_order_id = getattr(expense, 'order_id', None)
+                    if order_id and existing_order_id and existing_order_id != order_id:
+                        # Distinct order_ids → user-declared distinct entries
+                        continue
                     return {
                         'is_duplicate': True,
                         'confidence': similarity,
@@ -250,7 +248,7 @@ class CacheManager:
         cursor = self.conn.cursor()
         now = datetime.now().isoformat()
         cursor.execute('''
-            SELECT reservation_id, description, cost, date
+            SELECT reservation_id, description, cost, date, order_id
             FROM splitwise_reservations
             WHERE expires_at >= ?
             AND DATE(date) >= ? AND DATE(date) <= ?
@@ -265,6 +263,9 @@ class CacheManager:
                 )
 
                 if similarity > similarity_threshold:
+                    existing_order_id = row['order_id'] if 'order_id' in row.keys() else None
+                    if order_id and existing_order_id and existing_order_id != order_id:
+                        continue
                     return {
                         'is_duplicate': True,
                         'confidence': similarity,
@@ -359,7 +360,7 @@ class CacheManager:
             cursor.execute('DELETE FROM splitwise_reservations WHERE expires_at < ?', (now,))
 
             # Check for duplicates (including pending reservations) - fuzzy matching
-            dup_check = self.check_duplicate(description, amount, date)
+            dup_check = self.check_duplicate(description, amount, date, order_id=order_id)
             if dup_check['is_duplicate']:
                 self.conn.rollback()
                 return {
@@ -423,7 +424,7 @@ class CacheManager:
 
         # Get reservation details
         cursor.execute('''
-            SELECT description, cost, date, group_id, expires_at
+            SELECT description, cost, date, group_id, expires_at, order_id
             FROM splitwise_reservations
             WHERE reservation_id = ?
         ''', (reservation_id,))
@@ -439,18 +440,20 @@ class CacheManager:
             self.conn.commit()
             raise ValueError(f"Reservation {reservation_id} has expired")
 
-        # Add to cache
+        # Add to cache (carry order_id forward so check_duplicate's tie-break
+        # can distinguish later same-amount entries with distinct order_ids)
         cursor.execute('''
             INSERT OR REPLACE INTO splitwise_cache
-            (expense_id, description, cost, date, created_at, group_id, synced_at)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            (expense_id, description, cost, date, created_at, group_id, synced_at, order_id)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
         ''', (
             str(expense_id),
             row['description'],
             row['cost'],
             row['date'],
             datetime.now().isoformat(),
-            row['group_id']
+            row['group_id'],
+            row['order_id'] if 'order_id' in row.keys() else None,
         ))
 
         # Delete reservation

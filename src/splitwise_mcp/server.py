@@ -2,10 +2,11 @@
 """
 Splitwise MCP Server - Main server implementation.
 
-Provides 7 MCP tools for expense management:
+Provides MCP tools for expense management:
 - splitwise_check_duplicate: Check if expense is duplicate
 - splitwise_reserve_expense: Atomically reserve expense slot
 - splitwise_create_expense: Create expense and confirm reservation
+- splitwise_create_comment: Add a comment to an expense
 - splitwise_sync_cache: Sync cache with Splitwise API
 - splitwise_get_expenses: Query expenses from cache
 - splitwise_delete_expense: Delete expense from Splitwise and cache
@@ -30,6 +31,7 @@ from .tools import (
     handle_check_duplicate,
     handle_reserve_expense,
     handle_create_expense,
+    handle_create_comment,
     handle_sync_cache,
     handle_get_expenses,
     handle_delete_expense,
@@ -74,6 +76,10 @@ async def list_tools() -> list[Tool]:
                     "group_id": {
                         "type": "string",
                         "description": "Splitwise group ID"
+                    },
+                    "order_id": {
+                        "type": "string",
+                        "description": "Optional order ID; two entries with distinct order IDs are never treated as fuzzy duplicates of each other"
                     }
                 },
                 "required": ["description", "amount", "date", "group_id"]
@@ -149,10 +155,28 @@ async def list_tools() -> list[Tool]:
                     },
                     "split_ratio": {
                         "type": "string",
-                        "description": "Split ratio as 'X/Y' where X is payer's percentage, Y is partner's (e.g., '50/50', '75/25', '100/0'). Default: '50/50'"
+                        "description": "Either 'X/Y' integer percentages where X is the payer's share and Y is the partner's (X+Y=100, e.g. '50/50', '75/25', '100/0'), or exact dollars 'payer:X,partner:Y' (e.g. 'payer:55.87,partner:44.13') whose sum must equal amount within $0.01. Default: '50/50'"
                     }
                 },
                 "required": ["reservation_id", "description", "amount", "date", "group_id", "payer_id", "partner_id"]
+            }
+        ),
+        Tool(
+            name="splitwise_create_comment",
+            description="Create a comment on an existing Splitwise expense.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "expense_id": {
+                        "type": "string",
+                        "description": "Splitwise expense ID to comment on"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Comment text"
+                    }
+                },
+                "required": ["expense_id", "content"]
             }
         ),
         Tool(
@@ -258,6 +282,8 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             result = await handle_reserve_expense(cache_manager, arguments)
         elif name == "splitwise_create_expense":
             result = await handle_create_expense(cache_manager, splitwise_client, arguments)
+        elif name == "splitwise_create_comment":
+            result = await handle_create_comment(splitwise_client, arguments)
         elif name == "splitwise_sync_cache":
             result = await handle_sync_cache(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_get_expenses":

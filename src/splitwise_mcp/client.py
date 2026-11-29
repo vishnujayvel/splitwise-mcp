@@ -6,6 +6,7 @@ Migrated from scripts/splitwise_client.py for use in MCP server.
 """
 
 import requests
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, Optional
 
 
@@ -26,6 +27,7 @@ class SplitwiseClient:
     ENDPOINT_GET_EXPENSES = "/get_expenses"
     ENDPOINT_DELETE_EXPENSE = "/delete_expense/{expense_id}"
     ENDPOINT_COMMENTS = "/expenses/{expense_id}/comments"
+    ENDPOINT_CREATE_COMMENT = "/create_comment"
 
     def __init__(self, config: Dict[str, str]):
         """
@@ -59,7 +61,10 @@ class SplitwiseClient:
             description: Expense description
             amount: Total amount
             date: Date in YYYY-MM-DD format
-            split_ratio: Split ratio - "50/50", "100/0" (100% payer), or "0/100" (100% partner)
+            split_ratio: Either integer percentages "X/Y" with X+Y=100 ("50/50",
+                   "100/0" = 100% payer, "0/100" = 100% partner), or exact dollar
+                   shares "payer:X,partner:Y" (e.g. "payer:55.87,partner:44.13")
+                   whose sum must equal ``amount`` within $0.01.
             order_id: Optional order ID (added to details field for traceability)
 
         Returns:
@@ -244,6 +249,56 @@ class SplitwiseClient:
         result = response.json()
         return result
 
+    def create_comment(self, expense_id: str, content: str) -> Dict[str, Any]:
+        """
+        Create a comment on an existing Splitwise expense.
+
+        Args:
+            expense_id: ID of the expense to comment on
+            content: Comment text
+
+        Returns:
+            Created comment dictionary from API response
+
+        Raises:
+            SplitwiseError: If API returns error status
+        """
+        headers = {
+            "Authorization": f"Bearer {self.api_key}"
+        }
+
+        data = {
+            "expense_id": expense_id,
+            "content": content,
+        }
+
+        response = requests.post(
+            f"{self.base_url}{self.ENDPOINT_CREATE_COMMENT}",
+            headers=headers,
+            data=data  # Form-encoded, not JSON
+        )
+
+        if response.status_code != 200:
+            raise SplitwiseError(
+                f"Create comment error {response.status_code}: {response.text}"
+            )
+
+        result = response.json()
+
+        if "comment" not in result:
+            raise SplitwiseError(f"Unexpected API response structure: {result}")
+
+        return result["comment"]
+
+    def calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
+        """
+        Public wrapper around :meth:`_calculate_split`.
+
+        Validates ``split_ratio`` and returns ``(payer_owed, partner_owed)`` without
+        touching the Splitwise API. Raises ValueError on an invalid ratio.
+        """
+        return self._calculate_split(amount, split_ratio)
+
     def _calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
         """
         Calculate owed shares based on split ratio.
@@ -253,12 +308,24 @@ class SplitwiseClient:
 
         Args:
             amount: Total amount
-            split_ratio: Format "X/Y" where X is payer's percentage, Y is partner's percentage
-                        Examples: "50/50", "75/25", "100/0", "0/100"
+            split_ratio: One of two forms:
+                - Percentages "X/Y" where X is payer's integer percentage, Y is
+                  partner's, and X+Y=100. Examples: "50/50", "75/25", "100/0", "0/100"
+                - Exact dollars "payer:X,partner:Y" where X and Y are dollar amounts
+                  (optional leading "$", whitespace tolerated, key order free) whose
+                  sum must equal ``amount`` within $0.01. Example:
+                  "payer:55.87,partner:44.13"
 
         Returns:
-            Tuple of (payer_owed, partner_owed)
+            Tuple of (payer_owed, partner_owed), each rounded to 2 decimals and
+            summing exactly to ``amount``.
+
+        Raises:
+            ValueError: If the ratio is malformed or does not reconcile with amount.
         """
+        if ":" in split_ratio:
+            return self._calculate_exact_split(amount, split_ratio)
+
         # Parse the split ratio
         try:
             parts = split_ratio.split("/")
@@ -276,3 +343,65 @@ class SplitwiseClient:
         # Give partner the remainder to ensure exact total
         partner_owed = round(amount - payer_owed, 2)
         return (payer_owed, partner_owed)
+
+    def _calculate_exact_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
+        """
+        Parse the exact-dollar form "payer:X,partner:Y" (see _calculate_split).
+
+        Both keys are required; order, surrounding whitespace, and an optional
+        leading "$" on each value are tolerated. Shares are rounded to cents and
+        must sum to ``amount`` within $0.01; any 1-cent rounding gap is given to
+        partner so the shares sum exactly to ``amount``.
+        """
+        cent = Decimal("0.01")
+        hint = "Use format 'payer:X,partner:Y' with dollar amounts that sum to the expense amount"
+        shares: Dict[str, Decimal] = {}
+
+        for raw_part in split_ratio.split(","):
+            part = raw_part.strip()
+            if not part:
+                continue
+            if ":" not in part:
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Segment '{part}' has no ':'. {hint}")
+            name, _, value = part.partition(":")
+            name = name.strip().lower()
+            value = value.strip()
+            if value.startswith("$"):
+                value = value[1:].strip()
+            if name not in ("payer", "partner"):
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Unknown person '{name}'. {hint}")
+            if name in shares:
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Duplicate share for '{name}'. {hint}")
+            try:
+                share = Decimal(value)
+            except InvalidOperation:
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is not a number: '{value}'. {hint}")
+            if not share.is_finite():
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is not a finite number: '{value}'. {hint}")
+            if share < 0:
+                raise ValueError(f"Invalid split ratio: {split_ratio}. Share for '{name}' is negative: {share}. {hint}")
+            shares[name] = share.quantize(cent, rounding=ROUND_HALF_UP)
+
+        missing = [k for k in ("payer", "partner") if k not in shares]
+        if missing:
+            raise ValueError(f"Invalid split ratio: {split_ratio}. Missing share for {', '.join(missing)}. {hint}")
+
+        payer_owed = shares["payer"]
+        partner_owed = shares["partner"]
+        total = Decimal(str(amount)).quantize(cent, rounding=ROUND_HALF_UP)
+        share_sum = payer_owed + partner_owed
+
+        if abs(share_sum - total) > cent:
+            raise ValueError(
+                f"Split shares do not match amount: payer={payer_owed} + partner={partner_owed} "
+                f"= {share_sum}, but amount is {total} (difference {share_sum - total})"
+            )
+
+        # Give partner any 1-cent rounding remainder so shares sum exactly to total
+        partner_owed = total - payer_owed
+        if partner_owed < 0:
+            raise ValueError(
+                f"Split shares do not match amount: payer={payer_owed} exceeds amount {total}"
+            )
+
+        return (float(payer_owed), float(partner_owed))

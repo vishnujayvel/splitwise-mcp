@@ -25,6 +25,7 @@ async def handle_check_duplicate(
             - amount: float
             - date: str (YYYY-MM-DD)
             - group_id: str
+            - order_id: str (optional)
 
     Returns:
         {
@@ -38,9 +39,15 @@ async def handle_check_duplicate(
         description = arguments["description"]
         amount = float(arguments["amount"])
         date = arguments["date"]
+        order_id = arguments.get("order_id")
         # group_id = arguments["group_id"]  # Not used in check_duplicate currently
 
-        result = cache_manager.check_duplicate(description, amount, date)
+        result = cache_manager.check_duplicate(
+            description,
+            amount,
+            date,
+            order_id=order_id,
+        )
 
         return {
             "is_duplicate": result["is_duplicate"],
@@ -147,6 +154,8 @@ async def handle_create_expense(
             - payer_id: str
             - partner_id: str
             - order_id: str (optional)
+            - split_ratio: str (optional, default "50/50") - 'X/Y' percentages
+              or exact dollars 'payer:X,partner:Y'
 
     Returns:
         {
@@ -184,6 +193,21 @@ async def handle_create_expense(
         # Get split ratio (default 50/50)
         split_ratio = arguments.get("split_ratio", "50/50")
 
+        # Validate split ratio and compute shares BEFORE any live API call.
+        # Supports both 'X/Y' percentages and exact-dollar 'payer:X,partner:Y'.
+        try:
+            payer_owes, partner_owes = splitwise_client.calculate_split(amount, split_ratio)
+        except ValueError as e:
+            # Rollback reservation; no expense was created
+            try:
+                cache_manager.cancel_reservation(reservation_id)
+            except Exception:
+                pass  # Reservation already cancelled or expired
+            return {
+                "error": f"Invalid split_ratio: {e}",
+                "status": "error"
+            }
+
         # Create expense in Splitwise
         try:
             expense = splitwise_client.create_expense(
@@ -218,12 +242,7 @@ async def handle_create_expense(
                 "total": amount
             }
 
-        # Calculate validated split amounts based on split_ratio
-        parts = split_ratio.split("/")
-        payer_pct = int(parts[0])
-        payer_owes = round(amount * payer_pct / 100, 2)
-        partner_owes = round(amount - payer_owes, 2)
-
+        # payer_owes / partner_owes were computed (and validated) above.
         return {
             "status": "created",
             "expense_id": expense_id,
@@ -448,6 +467,56 @@ async def handle_delete_expense(
     except Exception as e:
         return {
             "error": f"Failed to delete expense: {e}",
+            "status": "error"
+        }
+
+
+async def handle_create_comment(
+    splitwise_client: SplitwiseClient,
+    arguments: Dict[str, Any]
+) -> Dict[str, Any]:
+    """
+    Handle splitwise_create_comment tool.
+
+    Args:
+        splitwise_client: Splitwise API client
+        arguments: Tool arguments
+            - expense_id: str
+            - content: str
+
+    Returns:
+        {
+            "status": "created",
+            "comment_id": str,
+            "content": str
+        }
+    """
+    try:
+        expense_id = arguments["expense_id"]
+        content = arguments["content"]
+
+        try:
+            comment = splitwise_client.create_comment(expense_id, content)
+        except SplitwiseError as e:
+            return {
+                "error": f"Splitwise API error: {e}",
+                "status": "error"
+            }
+
+        return {
+            "status": "created",
+            "comment_id": str(comment["id"]),
+            "content": comment["content"]
+        }
+
+    except KeyError as e:
+        return {
+            "error": f"Missing required argument: {e}",
+            "status": "error"
+        }
+    except Exception as e:
+        return {
+            "error": f"Failed to create comment: {e}",
             "status": "error"
         }
 
