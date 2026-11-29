@@ -5,6 +5,7 @@ Migrated from scripts/splitwise_cache.py for use in MCP server.
 Provides atomic reservation pattern to prevent race conditions.
 """
 
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -83,6 +84,14 @@ class CacheManager:
         except:
             pass  # Column already exists
 
+        # Key/value sync state (e.g. last_sync watermark for incremental sync)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS splitwise_sync_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        ''')
+
         # Index for fast date-based queries
         cursor.execute('''
             CREATE INDEX IF NOT EXISTS idx_date
@@ -97,6 +106,29 @@ class CacheManager:
 
         self.conn.commit()
 
+    def get_sync_state(self, key: str) -> Optional[str]:
+        """Return a stored sync-state value (e.g. "last_sync"), or None."""
+        cursor = self.conn.cursor()
+        cursor.execute('SELECT value FROM splitwise_sync_state WHERE key = ?', (key,))
+        row = cursor.fetchone()
+        return row['value'] if row else None
+
+    def set_sync_state(self, key: str, value: str) -> None:
+        """Store a sync-state value."""
+        self.conn.execute(
+            'INSERT OR REPLACE INTO splitwise_sync_state (key, value) VALUES (?, ?)',
+            (key, value)
+        )
+        self.conn.commit()
+
+    def get_last_sync(self) -> Optional[str]:
+        """UTC ISO-8601 watermark of the last complete sync, or None."""
+        return self.get_sync_state('last_sync')
+
+    def set_last_sync(self, timestamp: str) -> None:
+        """Record the watermark used as updated_after by the next incremental sync."""
+        self.set_sync_state('last_sync', timestamp)
+
     def sync_expenses(self, expenses: List[Dict[str, Any]]):
         """
         Sync expenses from Splitwise API to local cache.
@@ -109,7 +141,6 @@ class CacheManager:
         """
         cursor = self.conn.cursor()
 
-        import json
         for expense in expenses:
             # Skip and remove soft-deleted expenses from cache
             if expense.get('deleted_at') is not None:
@@ -409,13 +440,21 @@ class CacheManager:
             self.conn.rollback()
             raise
 
-    def confirm_reservation(self, reservation_id: str, expense_id: str):
+    def confirm_reservation(
+        self,
+        reservation_id: str,
+        expense_id: str,
+        expense: Optional[Dict[str, Any]] = None
+    ):
         """
         Confirm a reservation by converting it to a real expense.
 
         Args:
             reservation_id: The reservation ID to confirm
             expense_id: The real Splitwise expense ID
+            expense: The expense dict returned by the Splitwise API, stored as
+                raw_json. When omitted a minimal record is built from the
+                reservation so raw_json is never NULL.
 
         Raises:
             ValueError: If reservation not found or expired
@@ -440,12 +479,21 @@ class CacheManager:
             self.conn.commit()
             raise ValueError(f"Reservation {reservation_id} has expired")
 
+        raw = expense if expense is not None else {
+            'id': str(expense_id),
+            'description': row['description'],
+            'cost': str(row['cost']),
+            'date': row['date'],
+            'group_id': row['group_id'],
+            'details': f"Order #{row['order_id']}" if row['order_id'] else None,
+        }
+
         # Add to cache (carry order_id forward so check_duplicate's tie-break
         # can distinguish later same-amount entries with distinct order_ids)
         cursor.execute('''
             INSERT OR REPLACE INTO splitwise_cache
-            (expense_id, description, cost, date, created_at, group_id, synced_at, order_id)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+            (expense_id, description, cost, date, created_at, group_id, synced_at, order_id, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)
         ''', (
             str(expense_id),
             row['description'],
@@ -454,6 +502,7 @@ class CacheManager:
             datetime.now().isoformat(),
             row['group_id'],
             row['order_id'] if 'order_id' in row.keys() else None,
+            json.dumps(raw),
         ))
 
         # Delete reservation

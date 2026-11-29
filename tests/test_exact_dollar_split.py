@@ -244,7 +244,9 @@ class TestHandleCreateExpenseExactForm:
         assert result["total"] == 100.00
         assert result["url"].endswith("/4201299216")
         mock_post.assert_called_once()
-        cache_manager.confirm_reservation.assert_called_once_with("temp_abc123", "4201299216")
+        cache_manager.confirm_reservation.assert_called_once_with(
+            "temp_abc123", "4201299216", expense={"id": 4201299216, "cost": "100.00"}
+        )
         cache_manager.cancel_reservation.assert_not_called()
 
     def test_legacy_form_returns_percentage_shares(self, client):

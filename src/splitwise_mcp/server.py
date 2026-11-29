@@ -181,7 +181,7 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="splitwise_sync_cache",
-            description="Sync local cache with Splitwise API. Fetches recent expenses and updates cache.",
+            description="Sync local cache with Splitwise API. Incremental by default: fetches expenses created or changed since the stored last_sync (by Splitwise updated_after, not expense date), including deletions. First run does a full sync. Returns last_sync.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -189,13 +189,21 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Splitwise group ID"
                     },
+                    "full": {
+                        "type": "boolean",
+                        "description": "Refetch everything instead of syncing incrementally (default false)"
+                    },
+                    "updated_after": {
+                        "type": "string",
+                        "description": "ISO-8601 UTC timestamp (e.g. 2026-01-31T12:00:00Z). Sync expenses created or changed after it. Does not move the stored last_sync watermark."
+                    },
                     "since_date": {
                         "type": "string",
-                        "description": "Start date for sync in YYYY-MM-DD format (optional, defaults to 7 days ago)"
+                        "description": "Legacy: YYYY-MM-DD, treated as updated_after at 00:00 UTC of that date. Does not move the stored last_sync watermark."
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of expenses to fetch (default 100)"
+                        "description": "Maximum number of expenses to fetch (default: all). A limited sync never moves the last_sync watermark."
                     }
                 },
                 "required": ["group_id"]

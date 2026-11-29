@@ -187,47 +187,75 @@ class SplitwiseClient:
         active_expenses = [e for e in expenses if e.get("deleted_at") is None]
         return active_expenses
 
-    def get_expenses_for_sync(self, days: int = 7, limit: int = 0, dated_after: Optional[str] = None) -> list[Dict[str, Any]]:
+    def get_expenses_for_sync(
+        self,
+        days: Optional[int] = 7,
+        limit: int = 0,
+        dated_after: Optional[str] = None,
+        updated_after: Optional[str] = None,
+    ) -> list[Dict[str, Any]]:
         """
         Get expenses for cache sync, INCLUDING deleted ones.
 
         This is used by sync_cache to properly remove soft-deleted expenses from the local cache.
         For duplicate detection and display, use get_expenses() instead.
 
+        Prefer ``updated_after``: it selects by when an expense was created or
+        changed, so an expense created today with an older *date* is still
+        returned. ``dated_after`` filters by the expense date and misses those.
+
         Args:
-            days: Number of days to look back (default: 7, ignored if dated_after provided)
+            days: Look-back in days, used only when neither ``updated_after`` nor
+                ``dated_after`` is given. ``None`` means no filter (full sync).
             limit: Max expenses to return (0 = all, default: 0)
-            dated_after: Explicit start date in YYYY-MM-DD format
+            dated_after: Start date in YYYY-MM-DD format (filters by expense date)
+            updated_after: ISO-8601 UTC timestamp (e.g. "2026-01-31T12:00:00Z");
+                only expenses created/updated after it are returned
 
         Returns:
             List of ALL expense dictionaries including soft-deleted ones
         """
         from datetime import datetime, timedelta
 
-        if dated_after is None:
-            dated_after = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-
         headers = {
             "Authorization": f"Bearer {self.api_key}"
         }
 
-        url = (
-            f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}"
-            f"?group_id={self.group_id}"
-            f"&dated_after={dated_after}"
-            f"&limit={limit}"
-        )
+        params: Dict[str, Any] = {"group_id": self.group_id}
+        if updated_after:
+            params["updated_after"] = updated_after
+        elif dated_after:
+            params["dated_after"] = dated_after
+        elif days is not None:
+            params["dated_after"] = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-        response = requests.get(url, headers=headers)
-
-        if response.status_code != 200:
-            raise SplitwiseError(
-                f"Get expenses error {response.status_code}: {response.text}"
+        # Page through results so large incremental syncs are never truncated
+        page_size = 100
+        offset = 0
+        collected: list[Dict[str, Any]] = []
+        for _ in range(1000):  # hard stop against a misbehaving server
+            page_params = dict(params, limit=page_size, offset=offset)
+            response = requests.get(
+                f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}",
+                headers=headers,
+                params=page_params,
             )
 
-        result = response.json()
-        # Return ALL expenses including deleted for sync purposes
-        return result.get("expenses", [])
+            if response.status_code != 200:
+                raise SplitwiseError(
+                    f"Get expenses error {response.status_code}: {response.text}"
+                )
+
+            # Return ALL expenses including deleted for sync purposes
+            page = response.json().get("expenses", [])
+            collected.extend(page)
+            if limit and len(collected) >= limit:
+                return collected[:limit]
+            if len(page) < page_size:
+                break
+            offset += page_size
+
+        return collected
 
     def delete_expense(self, expense_id: str) -> Dict[str, Any]:
         """
