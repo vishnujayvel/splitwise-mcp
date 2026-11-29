@@ -6,6 +6,7 @@ Provides MCP tools for expense management:
 - splitwise_check_duplicate: Check if expense is duplicate
 - splitwise_reserve_expense: Atomically reserve expense slot
 - splitwise_create_expense: Create expense and confirm reservation
+- splitwise_push_batch: Create up to 100 expenses in one call (reserve, create, comment)
 - splitwise_create_comment: Add a comment to an expense
 - splitwise_sync_cache: Sync cache with Splitwise API
 - splitwise_get_expenses: Query expenses from cache
@@ -26,6 +27,7 @@ from mcp.types import Tool, TextContent
 
 from .cache import CacheManager
 from .client import SplitwiseClient
+from .batch import handle_push_batch
 from .config import ConfigurationError, load_config
 from .tools import (
     handle_check_duplicate,
@@ -162,6 +164,44 @@ async def list_tools() -> list[Tool]:
             }
         ),
         Tool(
+            name="splitwise_push_batch",
+            description=(
+                "Create up to 100 expenses in one call. Per row: duplicate-safe reserve "
+                "(by order_id), create with exact-cent split rounding, then an optional "
+                "comment. Continues past per-row errors. dry_run=true validates and checks "
+                "duplicates against the cache without calling Splitwise."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "expenses": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "description": "Expenses to create (maximum 100)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "order_id": {"type": "string", "description": "Unique order/transaction ID used for duplicate detection"},
+                                "source": {"type": "string", "description": "Where the row came from (e.g. merchant or import name); echoed back in results"},
+                                "title": {"type": "string", "description": "Expense description"},
+                                "cost": {"type": "number", "description": "Total amount in dollars"},
+                                "date": {"type": "string", "description": "Expense date in YYYY-MM-DD format"},
+                                "split_ratio": {"type": "string", "description": "Same formats as splitwise_create_expense: 'X/Y' percentages or 'payer:X,partner:Y' exact dollars. Default '50/50'"},
+                                "comment": {"type": ["string", "null"], "description": "Comment to add to the created expense"},
+                                "category": {"type": ["string", "null"], "description": "Numeric Splitwise category id (as a number or numeric string); non-numeric values are ignored"}
+                            },
+                            "required": ["order_id", "title", "cost", "date"]
+                        }
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Validate and check duplicates only; no Splitwise API calls (default false)"
+                    }
+                },
+                "required": ["expenses"]
+            }
+        ),
+        Tool(
             name="splitwise_create_comment",
             description="Create a comment on an existing Splitwise expense.",
             inputSchema={
@@ -292,6 +332,8 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             result = await handle_create_expense(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_create_comment":
             result = await handle_create_comment(splitwise_client, arguments)
+        elif name == "splitwise_push_batch":
+            result = await handle_push_batch(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_sync_cache":
             result = await handle_sync_cache(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_get_expenses":

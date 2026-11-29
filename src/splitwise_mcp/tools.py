@@ -160,6 +160,7 @@ async def handle_create_expense(
             - order_id: str (optional)
             - split_ratio: str (optional, default "50/50") - 'X/Y' percentages
               or exact dollars 'payer:X,partner:Y'
+            - category_id: int (optional) - numeric Splitwise category id
 
     Returns:
         {
@@ -219,7 +220,8 @@ async def handle_create_expense(
                 amount=amount,
                 date=date,
                 split_ratio=split_ratio,
-                order_id=order_id
+                order_id=order_id,
+                category_id=arguments.get("category_id")
             )
         except SplitwiseError as e:
             # Rollback reservation on API error

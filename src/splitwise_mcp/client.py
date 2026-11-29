@@ -55,13 +55,18 @@ class SplitwiseClient:
             )
         self.base_url = self.API_BASE_URL
 
+    def identity_arguments(self) -> Dict[str, str]:
+        """User-id arguments that handle_create_expense validates against config."""
+        return {"payer_id": self.payer_id, "partner_id": self.partner_id}
+
     def create_expense(
         self,
         description: str,
         amount: float,
         date: str,
         split_ratio: str = "50/50",
-        order_id: Optional[str] = None
+        order_id: Optional[str] = None,
+        category_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Create an expense in Splitwise.
@@ -75,6 +80,7 @@ class SplitwiseClient:
                    shares "payer:X,partner:Y" (e.g. "payer:55.87,partner:44.13")
                    whose sum must equal ``amount`` within $0.01.
             order_id: Optional order ID (added to details field for traceability)
+            category_id: Optional numeric Splitwise category id
 
         Returns:
             Created expense dictionary from API response
@@ -104,6 +110,9 @@ class SplitwiseClient:
         # Add order ID to details field for traceability
         if order_id:
             data["details"] = f"Order #{order_id}"
+
+        if category_id is not None:
+            data["category_id"] = str(category_id)
 
         # Make API request with Bearer token
         headers = {
