@@ -5,6 +5,7 @@ Migrated from scripts/splitwise_cache.py for use in MCP server.
 Provides atomic reservation pattern to prevent race conditions.
 """
 
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ class SplitwiseExpense:
     created_at: str
     group_id: str
     raw_json: str
+    order_id: Optional[str] = None
 
 
 class CacheManager:
@@ -79,8 +81,16 @@ class CacheManager:
         # Add order_id column if it doesn't exist (migration for existing DBs)
         try:
             cursor.execute("ALTER TABLE splitwise_reservations ADD COLUMN order_id TEXT")
-        except:
+        except sqlite3.OperationalError:
             pass  # Column already exists
+
+        # Key/value sync state (e.g. last_sync watermark for incremental sync)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS splitwise_sync_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        ''')
 
         # Index for fast date-based queries
         cursor.execute('''
@@ -96,6 +106,37 @@ class CacheManager:
 
         self.conn.commit()
 
+    def get_sync_state(self, key: str) -> Optional[str]:
+        """Return a stored sync-state value (e.g. "last_sync"), or None."""
+        cursor = self.conn.cursor()
+        cursor.execute('SELECT value FROM splitwise_sync_state WHERE key = ?', (key,))
+        row = cursor.fetchone()
+        return row['value'] if row else None
+
+    def set_sync_state(self, key: str, value: str) -> None:
+        """Store a sync-state value."""
+        self.conn.execute(
+            'INSERT OR REPLACE INTO splitwise_sync_state (key, value) VALUES (?, ?)',
+            (key, value)
+        )
+        self.conn.commit()
+
+    def get_last_sync(self) -> Optional[str]:
+        """UTC ISO-8601 watermark of the last complete sync, or None."""
+        return self.get_sync_state('last_sync')
+
+    def set_last_sync(self, timestamp: str) -> None:
+        """Record the watermark used as updated_after by the next incremental sync."""
+        self.set_sync_state('last_sync', timestamp)
+
+    def get_last_successful_sync(self) -> Optional[str]:
+        """UTC ISO-8601 time the last complete sync actually started fetching (not backdated)."""
+        return self.get_sync_state('last_successful_sync')
+
+    def set_last_successful_sync(self, timestamp: str) -> None:
+        """Record when a complete sync really ran; used for cache-freshness checks."""
+        self.set_sync_state('last_successful_sync', timestamp)
+
     def sync_expenses(self, expenses: List[Dict[str, Any]]):
         """
         Sync expenses from Splitwise API to local cache.
@@ -108,7 +149,6 @@ class CacheManager:
         """
         cursor = self.conn.cursor()
 
-        import json
         for expense in expenses:
             # Skip and remove soft-deleted expenses from cache
             if expense.get('deleted_at') is not None:
@@ -165,7 +205,7 @@ class CacheManager:
             end_date = datetime.now().strftime('%Y-%m-%d')
 
         cursor.execute('''
-            SELECT expense_id, description, cost, date, created_at, group_id, raw_json
+            SELECT expense_id, description, cost, date, created_at, group_id, raw_json, order_id
             FROM splitwise_cache
             WHERE DATE(date) >= ? AND DATE(date) <= ?
             ORDER BY date DESC
@@ -180,7 +220,8 @@ class CacheManager:
                 date=row['date'],
                 created_at=row['created_at'],
                 group_id=row['group_id'],
-                raw_json=row['raw_json']
+                raw_json=row['raw_json'],
+                order_id=row['order_id'] if 'order_id' in row.keys() else None
             ))
 
         return expenses
@@ -192,7 +233,8 @@ class CacheManager:
         date: str,
         days_window: int = 7,
         amount_tolerance: float = 1.0,
-        similarity_threshold: float = 0.7
+        similarity_threshold: float = 0.7,
+        order_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Check if an expense is a duplicate using Splitsage's algorithm.
@@ -203,21 +245,11 @@ class CacheManager:
         3. Description similarity > 70% (word-based matching)
         4. Also check pending reservations (not yet confirmed)
 
-        Args:
-            description: Expense description to check
-            amount: Expense amount
-            date: Expense date (YYYY-MM-DD)
-            days_window: Number of days to check (default 7)
-            amount_tolerance: Max amount difference in dollars (default $1.00)
-            similarity_threshold: Min similarity score (default 0.7)
-
-        Returns:
-            {
-                'is_duplicate': bool,
-                'confidence': float,
-                'existing_expense_id': str or None,
-                'reason': str
-            }
+        Order-ID tie-break: when a candidate carries an explicit order_id and
+        a fuzzy-matched existing entry ALSO carries an order_id and they
+        differ, the caller has declared them distinct, so the duplicate flag is
+        skipped. The order ID is the authoritative identity; the fuzzy match is
+        the fallback for entries that lack one.
         """
         # Calculate date range
         target_date = datetime.strptime(date, '%Y-%m-%d')
@@ -239,6 +271,10 @@ class CacheManager:
                 )
 
                 if similarity > similarity_threshold:
+                    existing_order_id = getattr(expense, 'order_id', None)
+                    if order_id and existing_order_id and existing_order_id != order_id:
+                        # Distinct order_ids → user-declared distinct entries
+                        continue
                     return {
                         'is_duplicate': True,
                         'confidence': similarity,
@@ -250,7 +286,7 @@ class CacheManager:
         cursor = self.conn.cursor()
         now = datetime.now().isoformat()
         cursor.execute('''
-            SELECT reservation_id, description, cost, date
+            SELECT reservation_id, description, cost, date, order_id
             FROM splitwise_reservations
             WHERE expires_at >= ?
             AND DATE(date) >= ? AND DATE(date) <= ?
@@ -265,6 +301,9 @@ class CacheManager:
                 )
 
                 if similarity > similarity_threshold:
+                    existing_order_id = row['order_id'] if 'order_id' in row.keys() else None
+                    if order_id and existing_order_id and existing_order_id != order_id:
+                        continue
                     return {
                         'is_duplicate': True,
                         'confidence': similarity,
@@ -359,7 +398,7 @@ class CacheManager:
             cursor.execute('DELETE FROM splitwise_reservations WHERE expires_at < ?', (now,))
 
             # Check for duplicates (including pending reservations) - fuzzy matching
-            dup_check = self.check_duplicate(description, amount, date)
+            dup_check = self.check_duplicate(description, amount, date, order_id=order_id)
             if dup_check['is_duplicate']:
                 self.conn.rollback()
                 return {
@@ -404,17 +443,25 @@ class CacheManager:
                 'existing_expense_id': None
             }
 
-        except Exception as e:
+        except Exception:
             self.conn.rollback()
             raise
 
-    def confirm_reservation(self, reservation_id: str, expense_id: str):
+    def confirm_reservation(
+        self,
+        reservation_id: str,
+        expense_id: str,
+        expense: Optional[Dict[str, Any]] = None
+    ):
         """
         Confirm a reservation by converting it to a real expense.
 
         Args:
             reservation_id: The reservation ID to confirm
             expense_id: The real Splitwise expense ID
+            expense: The expense dict returned by the Splitwise API, stored as
+                raw_json. When omitted a minimal record is built from the
+                reservation so raw_json is never NULL.
 
         Raises:
             ValueError: If reservation not found or expired
@@ -423,7 +470,7 @@ class CacheManager:
 
         # Get reservation details
         cursor.execute('''
-            SELECT description, cost, date, group_id, expires_at
+            SELECT description, cost, date, group_id, expires_at, order_id
             FROM splitwise_reservations
             WHERE reservation_id = ?
         ''', (reservation_id,))
@@ -439,18 +486,30 @@ class CacheManager:
             self.conn.commit()
             raise ValueError(f"Reservation {reservation_id} has expired")
 
-        # Add to cache
+        raw = expense if expense is not None else {
+            'id': str(expense_id),
+            'description': row['description'],
+            'cost': str(row['cost']),
+            'date': row['date'],
+            'group_id': row['group_id'],
+            'details': f"Order #{row['order_id']}" if row['order_id'] else None,
+        }
+
+        # Add to cache (carry order_id forward so check_duplicate's tie-break
+        # can distinguish later same-amount entries with distinct order_ids)
         cursor.execute('''
             INSERT OR REPLACE INTO splitwise_cache
-            (expense_id, description, cost, date, created_at, group_id, synced_at)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            (expense_id, description, cost, date, created_at, group_id, synced_at, order_id, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)
         ''', (
             str(expense_id),
             row['description'],
             row['cost'],
             row['date'],
             datetime.now().isoformat(),
-            row['group_id']
+            row['group_id'],
+            row['order_id'] if 'order_id' in row.keys() else None,
+            json.dumps(raw),
         ))
 
         # Delete reservation

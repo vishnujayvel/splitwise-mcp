@@ -2,10 +2,12 @@
 """
 Splitwise MCP Server - Main server implementation.
 
-Provides 7 MCP tools for expense management:
+Provides MCP tools for expense management:
 - splitwise_check_duplicate: Check if expense is duplicate
 - splitwise_reserve_expense: Atomically reserve expense slot
 - splitwise_create_expense: Create expense and confirm reservation
+- splitwise_push_batch: Create up to 100 expenses in one call (reserve, create, comment)
+- splitwise_create_comment: Add a comment to an expense
 - splitwise_sync_cache: Sync cache with Splitwise API
 - splitwise_get_expenses: Query expenses from cache
 - splitwise_delete_expense: Delete expense from Splitwise and cache
@@ -16,7 +18,6 @@ import asyncio
 import json
 import logging
 import os
-from pathlib import Path
 from typing import Any
 
 from mcp.server import Server
@@ -25,11 +26,13 @@ from mcp.types import Tool, TextContent
 
 from .cache import CacheManager
 from .client import SplitwiseClient
+from .batch import handle_push_batch
 from .config import ConfigurationError, load_config
 from .tools import (
     handle_check_duplicate,
     handle_reserve_expense,
     handle_create_expense,
+    handle_create_comment,
     handle_sync_cache,
     handle_get_expenses,
     handle_delete_expense,
@@ -74,6 +77,10 @@ async def list_tools() -> list[Tool]:
                     "group_id": {
                         "type": "string",
                         "description": "Splitwise group ID"
+                    },
+                    "order_id": {
+                        "type": "string",
+                        "description": "Optional order ID; two entries with distinct order IDs are never treated as fuzzy duplicates of each other"
                     }
                 },
                 "required": ["description", "amount", "date", "group_id"]
@@ -149,15 +156,71 @@ async def list_tools() -> list[Tool]:
                     },
                     "split_ratio": {
                         "type": "string",
-                        "description": "Split ratio as 'X/Y' where X is payer's percentage, Y is partner's (e.g., '50/50', '75/25', '100/0'). Default: '50/50'"
+                        "description": "Either 'X/Y' integer percentages where X is the payer's share and Y is the partner's (X+Y=100, e.g. '50/50', '75/25', '100/0'), or exact dollars 'payer:X,partner:Y' (e.g. 'payer:55.87,partner:44.13') whose sum must equal amount within $0.01. Default: '50/50'"
                     }
                 },
                 "required": ["reservation_id", "description", "amount", "date", "group_id", "payer_id", "partner_id"]
             }
         ),
         Tool(
+            name="splitwise_push_batch",
+            description=(
+                "Create up to 100 expenses in one call. Per row: duplicate-safe reserve "
+                "(by order_id), create with exact-cent split rounding, then an optional "
+                "comment. Continues past per-row errors. dry_run=true validates and checks "
+                "duplicates against the cache without calling Splitwise."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "expenses": {
+                        "type": "array",
+                        "maxItems": 100,
+                        "description": "Expenses to create (maximum 100)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "order_id": {"type": "string", "description": "Unique order/transaction ID used for duplicate detection"},
+                                "source": {"type": "string", "description": "Where the row came from (e.g. merchant or import name); echoed back in results"},
+                                "title": {"type": "string", "description": "Expense description"},
+                                "cost": {"type": "number", "description": "Total amount in dollars"},
+                                "date": {"type": "string", "description": "Expense date in YYYY-MM-DD format"},
+                                "split_ratio": {"type": "string", "description": "Same formats as splitwise_create_expense: 'X/Y' percentages or 'payer:X,partner:Y' exact dollars. Default '50/50'"},
+                                "comment": {"type": ["string", "null"], "description": "Comment to add to the created expense"},
+                                "category": {"type": ["integer", "string", "null"], "description": "Numeric Splitwise category id (as a number or numeric string); non-numeric values are ignored"}
+                            },
+                            "required": ["order_id", "title", "cost", "date"]
+                        }
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Validate and check duplicates only; no Splitwise API calls (default false)"
+                    }
+                },
+                "required": ["expenses"]
+            }
+        ),
+        Tool(
+            name="splitwise_create_comment",
+            description="Create a comment on an existing Splitwise expense.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "expense_id": {
+                        "type": "string",
+                        "description": "Splitwise expense ID to comment on"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Comment text"
+                    }
+                },
+                "required": ["expense_id", "content"]
+            }
+        ),
+        Tool(
             name="splitwise_sync_cache",
-            description="Sync local cache with Splitwise API. Fetches recent expenses and updates cache.",
+            description="Sync local cache with Splitwise API. Incremental by default: fetches expenses created or changed since the stored last_sync (by Splitwise updated_after, not expense date), including deletions. First run does a full sync. Returns last_sync.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -165,13 +228,21 @@ async def list_tools() -> list[Tool]:
                         "type": "string",
                         "description": "Splitwise group ID"
                     },
+                    "full": {
+                        "type": "boolean",
+                        "description": "Refetch everything instead of syncing incrementally (default false)"
+                    },
+                    "updated_after": {
+                        "type": "string",
+                        "description": "ISO-8601 UTC timestamp (e.g. 2026-01-31T12:00:00Z). Sync expenses created or changed after it. Does not move the stored last_sync watermark."
+                    },
                     "since_date": {
                         "type": "string",
-                        "description": "Start date for sync in YYYY-MM-DD format (optional, defaults to 7 days ago)"
+                        "description": "Legacy: YYYY-MM-DD, treated as updated_after at 00:00 UTC of that date. Does not move the stored last_sync watermark."
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of expenses to fetch (default 100)"
+                        "description": "Maximum number of expenses to fetch (default: all). A limited sync never moves the last_sync watermark."
                     }
                 },
                 "required": ["group_id"]
@@ -258,10 +329,14 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             result = await handle_reserve_expense(cache_manager, arguments)
         elif name == "splitwise_create_expense":
             result = await handle_create_expense(cache_manager, splitwise_client, arguments)
+        elif name == "splitwise_create_comment":
+            result = await handle_create_comment(splitwise_client, arguments)
+        elif name == "splitwise_push_batch":
+            result = await handle_push_batch(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_sync_cache":
             result = await handle_sync_cache(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_get_expenses":
-            result = await handle_get_expenses(cache_manager, arguments)
+            result = await handle_get_expenses(cache_manager, arguments, splitwise_client)
         elif name == "splitwise_delete_expense":
             result = await handle_delete_expense(cache_manager, splitwise_client, arguments)
         elif name == "splitwise_find_by_order_id":

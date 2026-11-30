@@ -5,8 +5,15 @@ Based on Splitwise API v3.0 patterns from Splitsage Chrome extension.
 Migrated from scripts/splitwise_client.py for use in MCP server.
 """
 
+from decimal import Decimal, InvalidOperation
+
 import requests
 from typing import Dict, Any, Optional
+
+from .splitting import REMAINDER_CHOICES, calculate_split, to_cents
+
+# Seconds to wait for Splitwise before giving up on a request
+REQUEST_TIMEOUT = 30
 
 
 class SplitwiseError(Exception):
@@ -24,8 +31,10 @@ class SplitwiseClient:
     API_BASE_URL = "https://secure.splitwise.com/api/v3.0"
     ENDPOINT_CREATE_EXPENSE = "/create_expense"
     ENDPOINT_GET_EXPENSES = "/get_expenses"
+    ENDPOINT_GET_GROUP = "/get_group/{group_id}"
     ENDPOINT_DELETE_EXPENSE = "/delete_expense/{expense_id}"
     ENDPOINT_COMMENTS = "/expenses/{expense_id}/comments"
+    ENDPOINT_CREATE_COMMENT = "/create_comment"
 
     def __init__(self, config: Dict[str, str]):
         """
@@ -37,12 +46,24 @@ class SplitwiseClient:
                 - group_id: Splitwise group ID
                 - payer_id: Primary payer's Splitwise user ID
                 - partner_id: Partner's Splitwise user ID
+                - remainder_to: (optional) "partner" (default) or "payer"; who owes
+                  the leftover cent when a split does not divide evenly
         """
         self.api_key = config["api_key"]
         self.group_id = config["group_id"]
         self.payer_id = config["payer_id"]
         self.partner_id = config["partner_id"]
+        # Who absorbs the leftover cent when a split does not divide evenly
+        self.remainder_to = config.get("remainder_to") or "partner"
+        if self.remainder_to not in REMAINDER_CHOICES:
+            raise ValueError(
+                f"Invalid remainder_to: {self.remainder_to!r}. Use 'partner' or 'payer'"
+            )
         self.base_url = self.API_BASE_URL
+
+    def identity_arguments(self) -> Dict[str, str]:
+        """User-id arguments that handle_create_expense validates against config."""
+        return {"payer_id": self.payer_id, "partner_id": self.partner_id}
 
     def create_expense(
         self,
@@ -50,7 +71,8 @@ class SplitwiseClient:
         amount: float,
         date: str,
         split_ratio: str = "50/50",
-        order_id: Optional[str] = None
+        order_id: Optional[str] = None,
+        category_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Create an expense in Splitwise.
@@ -59,8 +81,12 @@ class SplitwiseClient:
             description: Expense description
             amount: Total amount
             date: Date in YYYY-MM-DD format
-            split_ratio: Split ratio - "50/50", "100/0" (100% payer), or "0/100" (100% partner)
+            split_ratio: Either integer percentages "X/Y" with X+Y=100 ("50/50",
+                   "100/0" = 100% payer, "0/100" = 100% partner), or exact dollar
+                   shares "payer:X,partner:Y" (e.g. "payer:55.87,partner:44.13")
+                   whose sum must equal ``amount`` within $0.01.
             order_id: Optional order ID (added to details field for traceability)
+            category_id: Optional numeric Splitwise category id
 
         Returns:
             Created expense dictionary from API response
@@ -68,18 +94,22 @@ class SplitwiseClient:
         Raises:
             SplitwiseError: If API returns error status
         """
-        # Calculate split amounts based on ratio
-        payer_owed, partner_owed = self._calculate_split(amount, split_ratio)
+        # Normalize the amount to cents ONCE (ROUND_HALF_UP) so cost, paid_share
+        # and the owed shares all come from the same exact value. Sub-cent inputs
+        # are rounded, not rejected: callers pass floats (sums, conversions) where
+        # tiny noise like 0.1 + 0.2 is legitimate.
+        total = to_cents(amount)
+        payer_owed, partner_owed = self._calculate_split(total, split_ratio)
 
         # Build form-encoded data (Splitwise API v3.0 uses form encoding, not JSON)
         data = {
-            "cost": f"{amount:.2f}",
+            "cost": f"{total:.2f}",
             "description": description,
             "date": date,
             "group_id": self.group_id,
             # Payer always pays upfront (paid_share = amount)
             "users__0__user_id": self.payer_id,
-            "users__0__paid_share": f"{amount:.2f}",
+            "users__0__paid_share": f"{total:.2f}",
             "users__0__owed_share": f"{payer_owed:.2f}",
             # Partner never pays upfront
             "users__1__user_id": self.partner_id,
@@ -91,6 +121,9 @@ class SplitwiseClient:
         if order_id:
             data["details"] = f"Order #{order_id}"
 
+        if category_id is not None:
+            data["category_id"] = str(category_id)
+
         # Make API request with Bearer token
         headers = {
             "Authorization": f"Bearer {self.api_key}"
@@ -99,7 +132,8 @@ class SplitwiseClient:
         response = requests.post(
             f"{self.base_url}{self.ENDPOINT_CREATE_EXPENSE}",
             headers=headers,
-            data=data  # Form-encoded, not JSON
+            data=data,  # Form-encoded, not JSON
+            timeout=REQUEST_TIMEOUT
         )
 
         # Check for errors
@@ -158,7 +192,7 @@ class SplitwiseClient:
             f"&limit={limit}"
         )
 
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise SplitwiseError(
@@ -173,47 +207,164 @@ class SplitwiseClient:
         active_expenses = [e for e in expenses if e.get("deleted_at") is None]
         return active_expenses
 
-    def get_expenses_for_sync(self, days: int = 7, limit: int = 0, dated_after: Optional[str] = None) -> list[Dict[str, Any]]:
+    def get_expenses_for_sync(
+        self,
+        days: Optional[int] = 7,
+        limit: int = 0,
+        dated_after: Optional[str] = None,
+        updated_after: Optional[str] = None,
+    ) -> list[Dict[str, Any]]:
         """
         Get expenses for cache sync, INCLUDING deleted ones.
 
         This is used by sync_cache to properly remove soft-deleted expenses from the local cache.
         For duplicate detection and display, use get_expenses() instead.
 
+        Prefer ``updated_after``: it selects by when an expense was created or
+        changed, so an expense created today with an older *date* is still
+        returned. ``dated_after`` filters by the expense date and misses those.
+
         Args:
-            days: Number of days to look back (default: 7, ignored if dated_after provided)
+            days: Look-back in days, used only when neither ``updated_after`` nor
+                ``dated_after`` is given. ``None`` means no filter (full sync).
             limit: Max expenses to return (0 = all, default: 0)
-            dated_after: Explicit start date in YYYY-MM-DD format
+            dated_after: Start date in YYYY-MM-DD format (filters by expense date)
+            updated_after: ISO-8601 UTC timestamp (e.g. "2026-01-31T12:00:00Z");
+                only expenses created/updated after it are returned
 
         Returns:
             List of ALL expense dictionaries including soft-deleted ones
         """
         from datetime import datetime, timedelta
 
-        if dated_after is None:
-            dated_after = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-
         headers = {
             "Authorization": f"Bearer {self.api_key}"
         }
 
-        url = (
-            f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}"
-            f"?group_id={self.group_id}"
-            f"&dated_after={dated_after}"
-            f"&limit={limit}"
-        )
+        params: Dict[str, Any] = {"group_id": self.group_id}
+        if updated_after:
+            params["updated_after"] = updated_after
+        elif dated_after:
+            params["dated_after"] = dated_after
+        elif days is not None:
+            params["dated_after"] = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-        response = requests.get(url, headers=headers)
-
-        if response.status_code != 200:
-            raise SplitwiseError(
-                f"Get expenses error {response.status_code}: {response.text}"
+        # Page through results so large incremental syncs are never truncated
+        page_size = 100
+        offset = 0
+        collected: list[Dict[str, Any]] = []
+        for _ in range(1000):  # hard stop against a misbehaving server
+            page_params = dict(params, limit=page_size, offset=offset)
+            response = requests.get(
+                f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}",
+                headers=headers,
+                params=page_params,
+                timeout=REQUEST_TIMEOUT,
             )
 
-        result = response.json()
-        # Return ALL expenses including deleted for sync purposes
-        return result.get("expenses", [])
+            if response.status_code != 200:
+                raise SplitwiseError(
+                    f"Get expenses error {response.status_code}: {response.text}"
+                )
+
+            # Return ALL expenses including deleted for sync purposes
+            page = response.json().get("expenses", [])
+            collected.extend(page)
+            if limit and len(collected) >= limit:
+                return collected[:limit]
+            if len(page) < page_size:
+                break
+            offset += page_size
+
+        return collected
+
+    def get_group(self) -> dict[str, Any]:
+        """
+        Fetch the configured group (members with per-currency ``balance[]``).
+
+        Raises:
+            SplitwiseError: If API returns error status or no group in response
+        """
+        response = requests.get(
+            f"{self.base_url}{self.ENDPOINT_GET_GROUP.format(group_id=self.group_id)}",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code != 200:
+            raise SplitwiseError(
+                f"Get group error {response.status_code}: {response.text}"
+            )
+        group = response.json().get("group")
+        if not isinstance(group, dict):
+            raise SplitwiseError("Unexpected get_group response: no 'group'")
+        return group
+
+    def get_partner_balance(self, currency: str = "USD") -> Decimal:
+        """
+        Pairwise net balance between partner and payer, in ``currency``.
+
+        Sign convention: POSITIVE = partner owes payer, NEGATIVE = payer owes
+        partner.
+
+        A member's own ``balance[]`` is their total across the whole group, so
+        it is wrong when the group has more than two members (debt to a third
+        member would show up as debt to the payer). Instead the pairwise figure
+        is netted from the group's debt records: ``original_debts`` when
+        present, else ``simplified_debts``; each record is
+        ``{from, to, amount, currency_code}`` meaning ``from`` owes ``to``.
+        Result = (partner -> payer) - (payer -> partner), in ``currency`` only.
+
+        With exactly two members and no debt records the pair is the whole
+        group, so the member balance is used (a settled group reports none).
+        With more than two members and no debt records the pairwise figure
+        cannot be derived, so this raises rather than guess.
+
+        Raises:
+            SplitwiseError: If the group cannot be fetched, the partner is not a
+                member, a debt amount is malformed, or the pairwise balance
+                cannot be derived for a group of more than two members.
+        """
+        group = self.get_group()
+        members = group.get("members") or []
+        partner = str(self.partner_id)
+        payer = str(self.payer_id)
+        member = next((m for m in members if str(m.get("id")) == partner), None)
+        if member is None:
+            raise SplitwiseError(f"Partner {partner} is not a member of group {self.group_id}")
+
+        debts = group.get("original_debts")
+        if not debts:
+            debts = group.get("simplified_debts")
+        if debts:
+            net = Decimal("0.00")
+            for debt in debts:
+                if debt.get("currency_code") != currency:
+                    continue
+                try:
+                    amount = Decimal(str(debt.get("amount")))
+                except InvalidOperation as e:
+                    raise SplitwiseError(f"Bad debt amount: {debt!r}") from e
+                src, dst = str(debt.get("from")), str(debt.get("to"))
+                if src == partner and dst == payer:
+                    net += amount
+                elif src == payer and dst == partner:
+                    net -= amount
+            return net if net else Decimal("0.00")
+
+        if len(members) > 2:
+            raise SplitwiseError(
+                f"Group {self.group_id} has {len(members)} members and no debt records; "
+                "cannot derive the payer/partner balance"
+            )
+        # Two-member group: the partner's group balance is the pairwise balance.
+        for entry in member.get("balance") or []:
+            if entry.get("currency_code") == currency:
+                try:
+                    amount = Decimal(str(entry.get("amount")))
+                except InvalidOperation as e:
+                    raise SplitwiseError(f"Bad balance amount: {entry!r}") from e
+                return -amount if amount else Decimal("0.00")
+        return Decimal("0.00")
 
     def delete_expense(self, expense_id: str) -> Dict[str, Any]:
         """
@@ -234,7 +385,7 @@ class SplitwiseClient:
 
         url = f"{self.base_url}{self.ENDPOINT_DELETE_EXPENSE.format(expense_id=expense_id)}"
 
-        response = requests.post(url, headers=headers)
+        response = requests.post(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise SplitwiseError(
@@ -244,35 +395,73 @@ class SplitwiseClient:
         result = response.json()
         return result
 
-    def _calculate_split(self, amount: float, split_ratio: str) -> tuple[float, float]:
+    def create_comment(self, expense_id: str, content: str) -> Dict[str, Any]:
         """
-        Calculate owed shares based on split ratio.
-
-        Ensures that the two shares always sum to the exact total
-        by rounding one person down and giving the other person the remainder.
+        Create a comment on an existing Splitwise expense.
 
         Args:
-            amount: Total amount
-            split_ratio: Format "X/Y" where X is payer's percentage, Y is partner's percentage
-                        Examples: "50/50", "75/25", "100/0", "0/100"
+            expense_id: ID of the expense to comment on
+            content: Comment text
 
         Returns:
-            Tuple of (payer_owed, partner_owed)
-        """
-        # Parse the split ratio
-        try:
-            parts = split_ratio.split("/")
-            if len(parts) != 2:
-                raise ValueError(f"Invalid split ratio format: {split_ratio}")
-            payer_pct = int(parts[0])
-            partner_pct = int(parts[1])
-            if payer_pct + partner_pct != 100:
-                raise ValueError(f"Split ratio must sum to 100: {split_ratio}")
-        except ValueError as e:
-            raise ValueError(f"Invalid split ratio: {split_ratio}. Use format 'X/Y' where X+Y=100")
+            Created comment dictionary from API response
 
-        # Calculate amounts
-        payer_owed = round(amount * payer_pct / 100, 2)
-        # Give partner the remainder to ensure exact total
-        partner_owed = round(amount - payer_owed, 2)
-        return (payer_owed, partner_owed)
+        Raises:
+            SplitwiseError: If API returns error status
+        """
+        headers = {
+            "Authorization": f"Bearer {self.api_key}"
+        }
+
+        data = {
+            "expense_id": expense_id,
+            "content": content,
+        }
+
+        response = requests.post(
+            f"{self.base_url}{self.ENDPOINT_CREATE_COMMENT}",
+            headers=headers,
+            data=data,  # Form-encoded, not JSON
+            timeout=REQUEST_TIMEOUT
+        )
+
+        if response.status_code != 200:
+            raise SplitwiseError(
+                f"Create comment error {response.status_code}: {response.text}"
+            )
+
+        result = response.json()
+
+        if "comment" not in result:
+            raise SplitwiseError(f"Unexpected API response structure: {result}")
+
+        return result["comment"]
+
+    def calculate_split(self, amount: "float | Decimal", split_ratio: str) -> tuple[float, float]:
+        """
+        Public wrapper around :meth:`_calculate_split`.
+
+        Validates ``split_ratio`` and returns ``(payer_owed, partner_owed)`` without
+        touching the Splitwise API. Raises ValueError on an invalid ratio.
+        """
+        return self._calculate_split(amount, split_ratio)
+
+    def _calculate_split(self, amount: "float | Decimal", split_ratio: str) -> tuple[float, float]:
+        """
+        Calculate owed shares (payer, partner) for ``split_ratio``.
+
+        Shares are whole cents and sum exactly to ``amount``. When a percentage
+        split does not divide evenly, the leftover cent(s) go to the person
+        configured by ``remainder_to`` (the partner by default). See
+        :mod:`splitwise_mcp.splitting` for the accepted ratio forms.
+
+        Raises:
+            ValueError: If the ratio is malformed or does not reconcile with amount.
+        """
+        return calculate_split(
+            amount,
+            split_ratio,
+            payer_name="payer",
+            partner_name="partner",
+            remainder_to=self.remainder_to,
+        )
