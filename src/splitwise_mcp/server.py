@@ -27,7 +27,7 @@ from mcp.types import Tool, TextContent
 from .cache import CacheManager
 from .client import SplitwiseClient
 from .batch import handle_push_batch
-from .config import ConfigurationError, load_config
+from .config import ConfigurationError, load_config, resolve_cache_path
 from .tools import (
     handle_check_duplicate,
     handle_reserve_expense,
@@ -374,13 +374,13 @@ async def main():
         logger.info("Configuration loaded successfully")
         logger.info(f"Group ID: {config.get('group_id')}")
 
-        # Determine cache database path
-        # Use SPLITWISE_CACHE_PATH env var, or default to ./splitwise_cache.db
-        cache_db_path = os.environ.get("SPLITWISE_CACHE_PATH", "./splitwise_cache.db")
+        # SPLITWISE_CACHE_PATH, else ~/.splitwise-mcp/splitwise_cache.db
+        # (or ./splitwise_cache.db when an older install left one there)
+        cache_db_path = resolve_cache_path()
         logger.info(f"Using cache database: {cache_db_path}")
 
         # Initialize components
-        cache_manager = CacheManager(cache_db_path)
+        cache_manager = CacheManager(str(cache_db_path))
         splitwise_client = SplitwiseClient(config)
 
         logger.info("Splitwise MCP Server initialized")
@@ -397,5 +397,15 @@ async def main():
         raise
 
 
+def run() -> None:
+    """Console-script entry point (``splitwise-mcp``)."""
+    try:
+        asyncio.run(main())
+    except ConfigurationError:
+        # Already logged by main(); exit without a traceback so the MCP
+        # client's log shows the actionable message only.
+        raise SystemExit(1)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    run()

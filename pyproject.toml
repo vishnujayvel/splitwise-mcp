@@ -1,5 +1,5 @@
 [project]
-name = "splitwise-mcp-server"
+name = "mcp-splitwise"
 version = "0.1.0"
 description = "MCP server for Splitwise expense management with atomic duplicate prevention"
 readme = "README.md"
@@ -25,12 +25,18 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Office/Business :: Financial :: Accounting",
 ]
 dependencies = [
     "mcp>=1.0.0,<2",
     "requests>=2.31.0",
 ]
+
+[project.scripts]
+splitwise-mcp = "splitwise_mcp.server:run"
+# Same command under the distribution name, so `uvx mcp-splitwise` works
+mcp-splitwise = "splitwise_mcp.server:run"
 
 [project.urls]
 Homepage = "https://github.com/vishnujayvel/splitwise-mcp"
@@ -41,6 +47,7 @@ Issues = "https://github.com/vishnujayvel/splitwise-mcp/issues"
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
+    "pytest-cov>=5.0.0",
     "ruff>=0.1.0",
 ]
 
@@ -53,6 +60,11 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 target-version = "py310"
