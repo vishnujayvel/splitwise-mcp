@@ -21,7 +21,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from splitwise_mcp.cache import CacheManager
-from splitwise_mcp.client import SplitwiseClient, validate_expense_id
+from splitwise_mcp.client import SplitwiseClient, SplitwiseError, validate_expense_id
 from splitwise_mcp.tools import handle_create_comment, handle_delete_expense
 
 CONFIG = {"api_key": "k", "group_id": "7", "payer_id": "1", "partner_id": "2"}
@@ -70,9 +70,33 @@ def test_delete_expense_never_sends_crafted_path(bad):
 
 def test_delete_expense_numeric_id_hits_delete_endpoint():
     client = SplitwiseClient(CONFIG)
-    with patch("splitwise_mcp.client.requests.post", return_value=ok_response({"success": True})) as post:
+    in_group = ok_response({"expense": {"id": 123, "group_id": 7}})
+    with patch("splitwise_mcp.client.requests.get", return_value=in_group) as get, \
+         patch("splitwise_mcp.client.requests.post", return_value=ok_response({"success": True})) as post:
         client.delete_expense("123")
+    assert get.call_args.args[0].endswith("/get_expense/123")
     assert post.call_args.args[0].endswith("/delete_expense/123")
+
+
+@pytest.mark.parametrize("group_id", [8, None, "70"])
+def test_delete_expense_refuses_other_group(group_id):
+    client = SplitwiseClient(CONFIG)
+    other = ok_response({"expense": {"id": 123, "group_id": group_id}})
+    with patch("splitwise_mcp.client.requests.get", return_value=other), \
+         patch("splitwise_mcp.client.requests.post") as post:
+        with pytest.raises(SplitwiseError, match="not in the configured group"):
+            client.delete_expense("123")
+    post.assert_not_called()
+
+
+def test_delete_expense_stops_when_lookup_fails():
+    client = SplitwiseClient(CONFIG)
+    missing = Mock(status_code=404, text="not found")
+    with patch("splitwise_mcp.client.requests.get", return_value=missing), \
+         patch("splitwise_mcp.client.requests.post") as post:
+        with pytest.raises(SplitwiseError):
+            client.delete_expense("123")
+    post.assert_not_called()
 
 
 def test_create_comment_rejects_crafted_id():

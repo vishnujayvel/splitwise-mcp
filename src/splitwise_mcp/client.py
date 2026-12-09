@@ -55,6 +55,7 @@ class SplitwiseClient:
     ENDPOINT_GET_EXPENSES = "/get_expenses"
     ENDPOINT_GET_GROUP = "/get_group/{group_id}"
     ENDPOINT_DELETE_EXPENSE = "/delete_expense/{expense_id}"
+    ENDPOINT_GET_EXPENSE = "/get_expense/{expense_id}"
     ENDPOINT_COMMENTS = "/expenses/{expense_id}/comments"
     ENDPOINT_CREATE_COMMENT = "/create_comment"
 
@@ -397,6 +398,29 @@ class SplitwiseClient:
                 return -amount if amount else Decimal("0.00")
         return Decimal("0.00")
 
+    def get_expense(self, expense_id: str) -> Dict[str, Any]:
+        """
+        Fetch one expense by id.
+
+        Raises:
+            SplitwiseError: If API returns error status or no expense
+            ValueError: If ``expense_id`` is not a numeric Splitwise id
+        """
+        expense_id = validate_expense_id(expense_id)
+        response = requests.get(
+            f"{self.base_url}{self.ENDPOINT_GET_EXPENSE.format(expense_id=expense_id)}",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=REQUEST_TIMEOUT,
+        )
+        if response.status_code != 200:
+            raise SplitwiseError(
+                f"Get expense error {response.status_code}: {response.text}"
+            )
+        expense = response.json().get("expense")
+        if not isinstance(expense, dict):
+            raise SplitwiseError("Unexpected get_expense response: no 'expense'")
+        return expense
+
     def delete_expense(self, expense_id: str) -> Dict[str, Any]:
         """
         Delete an expense from Splitwise.
@@ -412,6 +436,15 @@ class SplitwiseClient:
             ValueError: If ``expense_id`` is not a numeric Splitwise id
         """
         expense_id = validate_expense_id(expense_id)
+        # The API key can reach every group the user is in. Only delete
+        # expenses in the configured group, so a confused or misled agent
+        # cannot delete expenses elsewhere.
+        expense = self.get_expense(expense_id)
+        if str(expense.get("group_id")) != str(self.group_id):
+            raise SplitwiseError(
+                f"Expense {expense_id} is not in the configured group {self.group_id}; "
+                "refusing to delete it"
+            )
         headers = {
             "Authorization": f"Bearer {self.api_key}"
         }
