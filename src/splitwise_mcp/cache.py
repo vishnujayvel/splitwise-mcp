@@ -6,6 +6,7 @@ Provides atomic reservation pattern to prevent race conditions.
 """
 
 import json
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -26,6 +27,23 @@ class SplitwiseExpense:
     order_id: Optional[str] = None
 
 
+def _create_private_file(db_path: str) -> None:
+    """
+    Create the cache file readable by its owner only (0600).
+
+    The cache holds every synced expense (descriptions, amounts, raw API
+    JSON), so it should not be world-readable under a default umask. An
+    existing file is left as it is; in-memory databases are skipped.
+    """
+    if not db_path or db_path == ":memory:" or db_path.startswith("file:"):
+        return
+    try:
+        fd = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return
+    os.close(fd)
+
+
 class CacheManager:
     """
     Local cache of Splitwise expenses for duplicate detection.
@@ -41,6 +59,7 @@ class CacheManager:
             db_path: Path to SQLite database
         """
         self.db_path = db_path
+        _create_private_file(db_path)
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._create_schema()
