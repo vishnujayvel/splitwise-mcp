@@ -116,6 +116,8 @@ class FakeSplitwiseAPI:
             return self._get_expenses(params or {})
         if name == "get_group":
             return self._get_group(endpoint.split("/")[1])
+        if name == "get_expense":
+            return self._get_expense(int(endpoint.split("/")[1]))
         raise AssertionError(f"unexpected GET {endpoint}")
 
     def post(self, url, headers=None, data=None, timeout=None, **kwargs):
@@ -206,6 +208,12 @@ class FakeSplitwiseAPI:
         ]
         return _response(200, {"group": {"id": int(GROUP_ID), "members": members,
                                           "original_debts": debts, "simplified_debts": debts}})
+
+    def _get_expense(self, expense_id: int):
+        expense = self.expenses.get(expense_id)
+        if expense is None:
+            return _response(404, {"errors": {"base": ["Expense not found"]}}, text="Expense not found")
+        return _response(200, {"expense": expense})
 
     def _delete_expense(self, expense_id: int):
         if "delete_expense" in self.reject:

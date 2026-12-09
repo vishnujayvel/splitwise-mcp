@@ -1,0 +1,13 @@
+# Weekly dependency update PRs. Security updates also arrive this way once
+# Dependabot alerts are on (Settings > Code security).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
