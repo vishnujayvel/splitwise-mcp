@@ -1,5 +1,5 @@
 [project]
-name = "splitwise-mcp-server"
+name = "mcp-splitwise"
 version = "0.1.0"
 description = "MCP server for Splitwise expense management with atomic duplicate prevention"
 readme = "README.md"
@@ -35,6 +35,8 @@ dependencies = [
 
 [project.scripts]
 splitwise-mcp = "splitwise_mcp.server:run"
+# Same command under the distribution name, so `uvx mcp-splitwise` works
+mcp-splitwise = "splitwise_mcp.server:run"
 
 [project.urls]
 Homepage = "https://github.com/vishnujayvel/splitwise-mcp"

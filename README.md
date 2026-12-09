@@ -31,7 +31,7 @@ It is built for two people who split costs: one person pays, the other owes thei
 
 You need Python 3.10 or newer.
 
-The package is not on PyPI yet, so install it from GitHub. The simplest way is [uv](https://docs.astral.sh/uv/), which runs the server without a manual install:
+The package will be published to PyPI as `mcp-splitwise`. Until the first release is out, install it from GitHub. The simplest way is [uv](https://docs.astral.sh/uv/), which runs the server without a manual install:
 
 ```bash
 uvx --from git+https://github.com/vishnujayvel/splitwise-mcp splitwise-mcp
