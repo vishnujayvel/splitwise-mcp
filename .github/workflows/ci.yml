@@ -119,11 +119,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install bandit safety
+          pip install bandit pip-audit
 
       - name: Run bandit security linter
         run: bandit -r src/ -ll
 
+      # pip-audit needs no account (safety check now does) and fails the job
+      # on a known advisory in anything installed for this package.
       - name: Check dependencies for vulnerabilities
-        run: pip install -e . && safety check
-        continue-on-error: true  # Don't fail build on vulnerability warnings
+        run: pip install -e . && pip-audit --skip-editable
