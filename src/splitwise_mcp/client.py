@@ -207,10 +207,15 @@ class SplitwiseClient:
 
         # limit=0 means "fetch all" per Splitwise API docs. Passed as params so
         # every value is URL-encoded and cannot add or override query fields.
+        params: Dict[str, Any] = {
+            "group_id": self.group_id,
+            "dated_after": dated_after,
+            "limit": limit,
+        }
         response = requests.get(
             f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}",
             headers=headers,
-            params={"group_id": self.group_id, "dated_after": dated_after, "limit": limit},
+            params=params,
             timeout=REQUEST_TIMEOUT,
         )
 
