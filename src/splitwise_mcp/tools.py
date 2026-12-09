@@ -188,12 +188,14 @@ async def handle_create_expense(
         payer_id = arguments["payer_id"]
         partner_id = arguments["partner_id"]
 
-        if splitwise_client.payer_id != payer_id:
+        # Compare as strings: config files may hold numeric IDs and MCP
+        # clients may send numbers even though the schema says string.
+        if str(splitwise_client.payer_id) != str(payer_id):
             raise ValueError(
                 f"payer_id mismatch: config={splitwise_client.payer_id}, "
                 f"argument={payer_id}"
             )
-        if splitwise_client.partner_id != partner_id:
+        if str(splitwise_client.partner_id) != str(partner_id):
             raise ValueError(
                 f"partner_id mismatch: config={splitwise_client.partner_id}, "
                 f"argument={partner_id}"
@@ -233,6 +235,22 @@ async def handle_create_expense(
             return {
                 "error": f"Splitwise API error: {e}",
                 "status": "error"
+            }
+        except requests.RequestException as e:
+            # Timeout or dropped connection: Splitwise may have created the
+            # expense anyway. Keep the reservation (it expires on its own) so
+            # an immediate retry is flagged as a duplicate instead of creating
+            # a second expense.
+            return {
+                "error": (
+                    f"Network error talking to Splitwise ({e}). The expense may or may "
+                    "not have been created. Run splitwise_sync_cache and check "
+                    "splitwise_find_by_order_id before retrying; the reservation is "
+                    "kept until it expires."
+                ),
+                "status": "error",
+                "outcome": "unknown",
+                "reservation_id": reservation_id,
             }
 
         expense_id = str(expense["id"])
@@ -397,11 +415,6 @@ async def handle_sync_cache(
         except (SplitwiseError, requests.RequestException, ArithmeticError, TypeError, ValueError) as e:
             balance_error = f"Could not fetch group balance: {e}"
 
-        # Get current cache size
-        all_expenses = cache_manager.get_expenses_for_timeframe(
-            start_date="2020-01-01",  # Far past date to get all
-            end_date=None
-        )
 
         return {
             "partner_balance": partner_balance,
@@ -414,7 +427,7 @@ async def handle_sync_cache(
             "previous_last_sync": previous_last_sync,
             "last_sync_at": last_sync,
             "last_successful_sync": cache_manager.get_last_successful_sync(),
-            "cache_size": len(all_expenses)
+            "cache_size": cache_manager.count_expenses()
         }
 
     except KeyError as e:

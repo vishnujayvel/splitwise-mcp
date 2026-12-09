@@ -226,6 +226,11 @@ class CacheManager:
 
         return expenses
 
+    def count_expenses(self) -> int:
+        """Number of expenses in the cache, whatever their date."""
+        row = self.conn.execute('SELECT COUNT(*) AS n FROM splitwise_cache').fetchone()
+        return int(row['n'])
+
     def check_duplicate(
         self,
         description: str,

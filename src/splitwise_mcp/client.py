@@ -144,6 +144,12 @@ class SplitwiseClient:
 
         result = response.json()
 
+        # Splitwise answers 200 OK even when it rejects the expense; the call
+        # only succeeded if ``errors`` is empty (see dev.splitwise.com).
+        errors = result.get("errors")
+        if errors:
+            raise SplitwiseError(f"Splitwise rejected the expense: {errors}")
+
         # Handle different response structures
         if "expenses" in result and len(result["expenses"]) > 0:
             expense = result["expenses"][0]
@@ -393,6 +399,12 @@ class SplitwiseClient:
             )
 
         result = response.json()
+        # Splitwise answers 200 OK even when the delete fails; it only
+        # succeeded if ``success`` is true (see dev.splitwise.com).
+        if not result.get("success"):
+            raise SplitwiseError(
+                f"Splitwise did not delete expense {expense_id}: {result.get('errors') or result}"
+            )
         return result
 
     def create_comment(self, expense_id: str, content: str) -> Dict[str, Any]:
@@ -432,6 +444,9 @@ class SplitwiseClient:
 
         result = response.json()
 
+        errors = result.get("errors")
+        if errors:
+            raise SplitwiseError(f"Splitwise rejected the comment: {errors}")
         if "comment" not in result:
             raise SplitwiseError(f"Unexpected API response structure: {result}")
 
