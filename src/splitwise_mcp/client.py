@@ -5,10 +5,11 @@ Based on Splitwise API v3.0 patterns from Splitsage Chrome extension.
 Migrated from scripts/splitwise_client.py for use in MCP server.
 """
 
+import re
 from decimal import Decimal, InvalidOperation
 
 import requests
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
 
 from .splitting import REMAINDER_CHOICES, calculate_split, to_cents
 
@@ -19,6 +20,27 @@ REQUEST_TIMEOUT = 30
 class SplitwiseError(Exception):
     """Raised when Splitwise API returns an error."""
     pass
+
+
+_EXPENSE_ID_RE = re.compile(r"^[0-9]{1,20}$")
+
+
+def validate_expense_id(expense_id: Any) -> str:
+    """
+    Return ``expense_id`` as a string of digits, or raise ValueError.
+
+    Splitwise expense ids are positive integers. The id is placed in a URL
+    path, so anything else (``"1/../../delete_group/42"``, ``"1?x="``) could
+    send the request to a different API endpoint: requests normalizes ``..``
+    segments before sending. Tool input comes from a model that may have read
+    untrusted text, so it is checked here rather than trusted.
+    """
+    if isinstance(expense_id, bool):
+        raise ValueError(f"Invalid expense_id: {expense_id!r}")
+    text = str(expense_id).strip()
+    if not _EXPENSE_ID_RE.match(text):
+        raise ValueError(f"Invalid expense_id: {expense_id!r} (expected a numeric Splitwise id)")
+    return text
 
 
 class SplitwiseClient:
@@ -183,16 +205,14 @@ class SplitwiseClient:
             "Authorization": f"Bearer {self.api_key}"
         }
 
-        # Build URL with query parameters
-        # limit=0 means "fetch all" per Splitwise API docs
-        url = (
-            f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}"
-            f"?group_id={self.group_id}"
-            f"&dated_after={dated_after}"
-            f"&limit={limit}"
+        # limit=0 means "fetch all" per Splitwise API docs. Passed as params so
+        # every value is URL-encoded and cannot add or override query fields.
+        response = requests.get(
+            f"{self.base_url}{self.ENDPOINT_GET_EXPENSES}",
+            headers=headers,
+            params={"group_id": self.group_id, "dated_after": dated_after, "limit": limit},
+            timeout=REQUEST_TIMEOUT,
         )
-
-        response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise SplitwiseError(
@@ -378,7 +398,9 @@ class SplitwiseClient:
 
         Raises:
             SplitwiseError: If API returns error status
+            ValueError: If ``expense_id`` is not a numeric Splitwise id
         """
+        expense_id = validate_expense_id(expense_id)
         headers = {
             "Authorization": f"Bearer {self.api_key}"
         }
@@ -408,7 +430,9 @@ class SplitwiseClient:
 
         Raises:
             SplitwiseError: If API returns error status
+            ValueError: If ``expense_id`` is not a numeric Splitwise id
         """
+        expense_id = validate_expense_id(expense_id)
         headers = {
             "Authorization": f"Bearer {self.api_key}"
         }

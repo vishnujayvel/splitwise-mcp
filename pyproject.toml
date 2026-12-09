@@ -28,8 +28,8 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Accounting",
 ]
 dependencies = [
-    "mcp>=1.0.0,<2",
-    "requests>=2.31.0",
+    "mcp>=1.28.1,<2",
+    "requests>=2.33.0",
 ]
 
 [project.urls]
