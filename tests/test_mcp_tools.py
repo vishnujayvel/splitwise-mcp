@@ -511,9 +511,18 @@ class TestDeleteExpense:
         assert out["status"] == "error" and "not found" in out["error"].lower()
 
     def test_http_error(self, server, api):
+        created = reserve_and_create()
         api.fail_status["delete_expense"] = 500
-        out = call("splitwise_delete_expense", expense_id="1", group_id=GROUP_ID)
+        out = call("splitwise_delete_expense", expense_id=created["expense_id"], group_id=GROUP_ID)
         assert out["status"] == "error" and "500" in out["error"]
+
+    def test_refuses_expense_in_another_group(self, server, api, cache):
+        other_id = api.add_expense("Other group dinner", "40.00", "2026-01-05", "20.00", "20.00")
+        api.expenses[other_id]["group_id"] = int(GROUP_ID) + 1
+        out = call("splitwise_delete_expense", expense_id=str(other_id), group_id=GROUP_ID)
+        assert out["status"] == "error" and "not in the configured group" in out["error"]
+        assert not any(c["endpoint"].startswith("delete_expense") for c in api.calls)
+        assert api.expenses[other_id]["deleted_at"] is None
 
     def test_missing_argument(self, server):
         out = call("splitwise_delete_expense", group_id=GROUP_ID)
